@@ -21,7 +21,7 @@ fn resolves_variables_from_everywhere() {
     envs.merge(r#"{ "dev": { "host": "http://localhost", "port": 5000 } }"#);
     let file = Path::new("/p/api.http");
     let mut responses = HashMap::new();
-    responses.insert((file.to_path_buf(), "login".to_string()), Stored { headers: vec![("Location".into(), "/home".into())], body: r#"{"token":"t0"}"#.into() });
+    responses.insert((file.to_path_buf(), "login".to_string()), Stored { headers: vec![("Location".into(), "/home".into())], body: r#"{"token":"t0"}"#.into(), ..Default::default() });
     let spec = parse::request_at(text, 3).unwrap();
     let resolved = resolve(&spec, text, file, Some("dev"), &envs, &responses).unwrap();
     assert_eq!(resolved.url, "http://localhost:5000/me?id=5");
@@ -32,9 +32,112 @@ fn resolves_variables_from_everywhere() {
     assert_eq!(error, "undefined: host, port, login.response.body.$.token, login.response.headers.location");
 }
 
+fn resolve_text(text: &str, responses: &HashMap<(PathBuf, String), Stored>) -> Resolved {
+    let spec = parse::request_at(text, 0).unwrap();
+    resolve(&spec, text, Path::new("/p/a.http"), None, &Environments::default(), responses).unwrap()
+}
+
+#[test]
+fn writes_out_what_clients_do_on_their_own() {
+    let resolved = resolve_text("@user = user\n@pass = password\n@q = año nuevo\nGET /search?q={{q}}\nHost: api.test\nAuthorization: Basic {{user}}:{{pass}}\nX-Other: Basic a:b\n", &HashMap::new());
+    assert_eq!(resolved.url, "http://api.test/search?q=a%C3%B1o%20nuevo", "completed from Host and encoded");
+    assert_eq!(resolved.headers[1], ("Authorization".to_string(), "Basic dXNlcjpwYXNzd29yZA==".to_string()));
+    assert_eq!(resolved.headers[2], ("X-Other".to_string(), "Basic a:b".to_string()), "only Authorization");
+
+    let form = resolve_text("@name = Ana & Bea\nPOST http://x/\nContent-Type: application/x-www-form-urlencoded\n\nname={{name}}\n&city=San José\n", &HashMap::new());
+    assert_eq!(form.body.as_deref(), Some("name=Ana%20%26%20Bea&city=San%20Jos%C3%A9"));
+
+    let graphql = resolve_text("@id = 7\nPOST http://x/graphql\nX-Request-Type: GraphQL\n\nquery User($id: ID!) { user(id: $id) { name } }\n\n{ \"id\": {{id}} }\n", &HashMap::new());
+    assert_eq!(graphql.headers, [("Content-Type".to_string(), "application/json".to_string())], "the marker goes, JSON comes");
+    let body: serde_json::Value = serde_json::from_str(graphql.body.as_deref().unwrap()).unwrap();
+    assert_eq!((body["operationName"].as_str(), &body["variables"]), (Some("User"), &serde_json::json!({ "id": 7 })));
+
+    let mut responses = HashMap::new();
+    let stored = Stored { request_headers: vec![("X-Id".into(), "42".into())], request_body: r#"{"user":"ana"}"#.into(), ..Default::default() };
+    responses.insert((PathBuf::from("/p/a.http"), "login".to_string()), stored);
+    let again = resolve_text("GET http://x/{{login.request.body.$.user}}\nX-Id: {{login.request.headers.x-id}}\n", &responses);
+    assert_eq!((again.url.as_str(), again.headers[0].1.as_str()), ("http://x/ana", "42"), "what an earlier request sent");
+
+    let spec = parse::request_at("# @prompt otp\nGET http://x/?otp={{otp}}\n", 0).unwrap();
+    let prompted = HashMap::from([("otp".to_string(), "123456".to_string())]);
+    let resolved = resolve_with(&spec, "", Path::new("/p/a.http"), None, &Environments::default(), &HashMap::new(), &prompted).unwrap();
+    assert_eq!(resolved.url, "http://x/?otp=123456");
+}
+
+#[test]
+fn sends_binary_files_in_bodies() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("logo.png"), [0x89, b'P', 0, 1]).unwrap();
+    let file = dir.path().join("a.http");
+    let text = "POST http://x/upload\nContent-Type: image/png\n\n< ./logo.png\n";
+    let spec = parse::request_at(text, 0).unwrap();
+    let resolved = resolve(&spec, text, &file, None, &Environments::default(), &HashMap::new()).unwrap();
+    assert_eq!(resolved.bytes.as_deref(), Some([0x89, b'P', 0, 1].as_slice()));
+    assert_eq!(resolved.body.as_deref(), Some("< ./logo.png (4 bytes)"));
+    let client = http_client::FakeHttpClient::create(|mut request| async move {
+        let mut body = Vec::new();
+        request.body_mut().read_to_end(&mut body).await.unwrap();
+        Ok(http_client::Response::builder().status(200).body(format!("{body:?}").into()).unwrap())
+    });
+    let exchange = futures::executor::block_on(send(client, &resolved)).unwrap();
+    assert_eq!(String::from_utf8_lossy(&exchange.body), "[137, 80, 0, 1]");
+}
+
+#[test]
+fn dates_move_and_take_formats() {
+    let now = chrono::DateTime::parse_from_rfc3339("2026-03-31T10:20:30.456Z").unwrap().to_utc();
+    assert_eq!(shift(now, &["-1", "M"]).unwrap().to_rfc3339(), "2026-02-28T10:20:30.456+00:00");
+    assert_eq!(shift(now, &["2", "h"]).unwrap().timestamp() - now.timestamp(), 7200);
+    assert_eq!(shift(now, &["1", "y"]).unwrap().format("%Y").to_string(), "2027");
+    assert_eq!(shift(now, &["1", "fortnight"]), None);
+    assert_eq!(format_date(now, "iso8601", false), "2026-03-31T10:20:30.456Z");
+    assert_eq!(format_date(now, "rfc1123", false), "Tue, 31 Mar 2026 10:20:30 GMT");
+    assert_eq!(format_date(now, "DD/MM/YYYY HH:mm:ss.SSS [at] dddd", false), "31/03/2026 10:20:30.456 at Tuesday");
+    assert_eq!(format_date(now, "X", false), now.timestamp().to_string());
+    let resolver = FileResolver { file: Path::new("/p/a.http"), responses: &HashMap::new() };
+    let vars = HashMap::new();
+    let date = parse::substitute(r#"{{$datetime "YYYY-MM-DD" 1 d}}"#, &vars, &resolver).unwrap();
+    assert_eq!(date, (chrono::Utc::now() + chrono::TimeDelta::days(1)).format("%Y-%m-%d").to_string());
+}
+
+/// A login that answers `302` with a session cookie: the redirect is followed here, the
+/// cookie kept and sent to the next request; `@no-redirect` and `@no-cookie-jar` turn
+/// that off; Digest credentials answer the server's challenge.
+#[test]
+fn follows_redirects_keeping_cookies_and_answers_digest() {
+    let client = http_client::FakeHttpClient::create(|request| async move {
+        let cookie = request.headers().get("cookie").map(|v| v.to_str().unwrap().to_string()).unwrap_or_default();
+        let auth = request.headers().get("authorization").map(|v| v.to_str().unwrap().to_string()).unwrap_or_default();
+        let response = http_client::Response::builder();
+        let response = match (request.method().as_str(), request.uri().path()) {
+            ("POST", "/login") => response.status(302).header("location", "/home").header("set-cookie", "session=s1; Path=/"),
+            ("GET", "/home") => response.status(200),
+            ("GET", "/digest") if auth.starts_with("Digest username=\"ana\"") && auth.contains("response=") => response.status(200),
+            ("GET", "/digest") => response.status(401).header("www-authenticate", r#"Digest realm="r", nonce="n", qop="auth""#),
+            (method, path) => response.status(500).header("x-unexpected", format!("{method} {path}")),
+        };
+        Ok(response.body(format!("cookie={cookie};auth={auth}").into()).unwrap())
+    });
+    let jar = Arc::new(Mutex::new(cookies::Jar::default()));
+    let run = |request: &Resolved| futures::executor::block_on(send_with(client.clone(), request, MAX_BODY, Some(jar.clone()), |_| {})).unwrap();
+    let login = Resolved { method: "POST".into(), url: "http://api.test/login".into(), body: Some("{}".into()), ..Default::default() };
+    let exchange = run(&login);
+    assert_eq!(exchange.status, 200, "{:?}", exchange.headers);
+    assert_eq!(String::from_utf8_lossy(&exchange.body), "cookie=session=s1;auth=", "302 after POST goes on as GET, with the cookie it set");
+
+    let held = run(&Resolved { no_redirect: true, ..login.clone() });
+    assert_eq!(held.status, 302, "@no-redirect");
+    let home = Resolved { method: "GET".into(), url: "http://api.test/home".into(), ..Default::default() };
+    assert_eq!(String::from_utf8_lossy(&run(&Resolved { no_cookie_jar: true, ..home.clone() }).body), "cookie=;auth=", "@no-cookie-jar");
+    assert_eq!(String::from_utf8_lossy(&run(&home).body), "cookie=session=s1;auth=");
+
+    let digest = Resolved { method: "GET".into(), url: "http://api.test/digest".into(), headers: vec![("Authorization".into(), "Digest ana secret".into())], ..Default::default() };
+    assert_eq!(run(&digest).status, 200, "answered the challenge");
+}
+
 #[test]
 fn renders_json_responses_with_headers_as_comments() {
-    let request = Resolved { name: None, method: "GET".into(), url: "http://x/y".into(), headers: vec![], body: None };
+    let request = Resolved { name: None, method: "GET".into(), url: "http://x/y".into(), headers: vec![], ..Default::default() };
     let exchange = Exchange { status: 200, reason: "OK".into(), elapsed: Duration::from_millis(12), headers: vec![("content-type".into(), "application/json".into())], body: br#"{"a":1}"#.to_vec(), received: 7, spilled: None };
     let (text, json) = render(&request, Some("dev"), &exchange, None);
     assert!(json);
@@ -120,7 +223,7 @@ async fn sends_the_request_at_the_cursor(cx: &mut TestAppContext) {
     assert_eq!(cx.update(|_, cx| history::entries(cx).len()), 4);
 
     // A request that doesn't answer can be cancelled.
-    let slow = Resolved { name: None, method: "GET".into(), url: "http://api.test/slow".into(), headers: vec![], body: None };
+    let slow = Resolved { name: None, method: "GET".into(), url: "http://api.test/slow".into(), headers: vec![], ..Default::default() };
     workspace.update_in(cx, |ws, window, cx| dispatch(ws, PathBuf::from("/root/api.http"), slow, None, window, cx));
     cx.run_until_parked();
     assert!(cx.update(|_, cx| cx.global::<HttpState>().requests.contains_key(Path::new("/root/api.http"))), "still waiting");
@@ -148,7 +251,7 @@ fn streams_the_body_as_it_arrives() {
         let body = http_client::AsyncBody::from_reader(Trickle(b"data: 1\ndata: 2\n".to_vec(), 0));
         Ok(http_client::Response::builder().status(200).header("content-type", "text/event-stream").body(body).unwrap())
     });
-    let request = Resolved { name: None, method: "GET".into(), url: "http://x/events".into(), headers: vec![], body: None };
+    let request = Resolved { name: None, method: "GET".into(), url: "http://x/events".into(), headers: vec![], ..Default::default() };
     let mut seen = Vec::new();
     let exchange = futures::executor::block_on(send_streaming(client, &request, |partial| seen.push(partial.body.len()))).unwrap();
     assert_eq!(seen, [0, 4, 8, 12, 16], "the status and headers first, then each chunk");
@@ -167,7 +270,7 @@ fn keeps_large_bodies_on_disk() {
         let body = http_client::AsyncBody::from_reader(Trickle(br#"{"items": [1, 2, 3, 4, 5, 6]}"#.to_vec(), 0));
         Ok(http_client::Response::builder().status(200).header("content-type", "application/json").body(body).unwrap())
     });
-    let request = Resolved { name: Some("list".into()), method: "GET".into(), url: "http://x/items".into(), headers: vec![], body: None };
+    let request = Resolved { name: Some("list".into()), method: "GET".into(), url: "http://x/items".into(), headers: vec![], ..Default::default() };
     let exchange = futures::executor::block_on(send_limited(client, &request, 10, |_| {})).unwrap();
     assert_eq!((exchange.body.len(), exchange.received), (10, 29));
     let path = exchange.spilled.clone().expect("the body went to a file");
@@ -219,7 +322,7 @@ fn saves_binary_bodies() {
     let path = save_body(Path::new("/p/api.http"), &png).unwrap();
     assert!(path.file_name().unwrap().to_string_lossy().starts_with("api-") && path.extension().unwrap() == "png");
     assert_eq!(std::fs::read(&path).unwrap(), png.body);
-    let request = Resolved { name: None, method: "GET".into(), url: "http://x/logo".into(), headers: vec![], body: None };
+    let request = Resolved { name: None, method: "GET".into(), url: "http://x/logo".into(), headers: vec![], ..Default::default() };
     let (text, json) = render(&request, None, &png, Some(&path));
     assert!(!json && text.ends_with(&format!("(5 B of image/png, saved to {})\n", path.display())), "{text}");
     std::fs::remove_file(path).ok();
@@ -234,7 +337,7 @@ fn streams_from_a_real_server() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let _guard = runtime.enter();
     let client: Arc<dyn HttpClient> = Arc::new(reqwest_client::ReqwestClient::user_agent("Forge test").unwrap());
-    let request = Resolved { name: None, method: "GET".into(), url, headers: vec![], body: None };
+    let request = Resolved { name: None, method: "GET".into(), url, headers: vec![], ..Default::default() };
     let started = Instant::now();
     let mut seen: Vec<(u128, usize)> = Vec::new();
     let exchange = futures::executor::block_on(send_streaming(client, &request, |partial| seen.push((started.elapsed().as_millis(), partial.body.len())))).unwrap();

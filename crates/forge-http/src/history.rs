@@ -26,6 +26,9 @@ pub struct Entry {
     /// query parameters such as `token`): the history on disk keeps no secrets.
     #[serde(default)]
     pub redacted: bool,
+    /// Its body had a binary file in it, which the history doesn't keep.
+    #[serde(default)]
+    pub binary_body: bool,
 }
 
 /// Names of headers and query parameters that carry credentials.
@@ -85,6 +88,7 @@ pub(crate) fn record(file: &Path, request: &Resolved, environment: Option<&str>,
         millis: exchange.map(|e| e.elapsed.as_millis() as u64).unwrap_or(0),
         at: chrono::Utc::now().timestamp(),
         redacted: false,
+        binary_body: request.bytes.is_some(),
     };
     let entries = entries(cx);
     entries.push(entry);
@@ -129,6 +133,10 @@ pub fn pick(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Wor
     forge_ui::pick::pick(workspace, "Send again…", choices, window, cx, move |ix, window, cx| {
         let Some(entry) = recent.get(ix).cloned() else { return };
         forge_ui::pick::defer_workspace(weak, window, cx, move |ws, window, cx| {
+            if entry.binary_body && entry.request.bytes.is_none() {
+                let file = entry.file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                return crate::toast(ws, format!("Its body had a binary file, which the history doesn't keep: send it from {file}."), cx);
+            }
             crate::dispatch(ws, entry.file, entry.request, entry.environment, window, cx);
         });
     });
@@ -147,13 +155,14 @@ mod tests {
                 method: "GET".into(),
                 url: "https://api.example.com/users?page=2&access_token=abc&apiKey=xyz#top".into(),
                 headers: vec![("Authorization".into(), "Bearer abc".into()), ("Accept".into(), "application/json".into()), ("X-Api-Key".into(), "k".into())],
-                body: None,
+                ..Default::default()
             },
             environment: None,
             status: Some(200),
             millis: 12,
             at: 0,
             redacted: false,
+            binary_body: false,
         };
         let saved = without_secrets(&entry);
         assert_eq!(saved.request.url, "https://api.example.com/users?page=2#top");

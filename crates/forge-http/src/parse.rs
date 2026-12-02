@@ -17,13 +17,16 @@
 //! Requests are separated by `###` lines. A request is its request line (`METHOD URL`,
 //! or just a URL for GET), header lines up to a blank line, then the body. Lines starting
 //! with `#` or `//` are comments; `# @name x` names the request so later ones can use its
-//! response. `@name = value` lines define variables for the whole file.
+//! response (or what it sent), `# @prompt x` asks for `{{x}}` before sending, and
+//! `# @no-redirect` and `# @no-cookie-jar` turn those off. `@name = value` lines define
+//! variables for the whole file. A body line `< path` (or `<@ path`, with its variables
+//! replaced) is that file's contents.
 
 use std::collections::HashMap;
 
 const METHODS: &[&str] = &["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE", "CONNECT"];
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct RequestSpec {
     /// From `# @name`.
     pub name: Option<String>,
@@ -31,16 +34,22 @@ pub struct RequestSpec {
     /// With `{{variables}}` still in it, as are headers and body.
     pub url: String,
     pub headers: Vec<(String, String)>,
-    pub body: Option<Body>,
+    /// Lines `< path` and `<@ path` stand for files' contents (see `lib::resolve`).
+    pub body: Option<String>,
     /// Zero-based row of the request line.
     pub row: u32,
+    /// From `# @no-redirect`: a redirect is the response, not followed.
+    pub no_redirect: bool,
+    /// From `# @no-cookie-jar`: cookies from earlier responses aren't sent, nor this one's kept.
+    pub no_cookie_jar: bool,
+    /// From `# @prompt name description`: values asked for before sending.
+    pub prompts: Vec<Prompt>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum Body {
-    Text(String),
-    /// `< path`: the file's contents, relative to the `.http` file.
-    File(String),
+pub struct Prompt {
+    pub name: String,
+    pub description: Option<String>,
 }
 
 /// The file's `@variables`, in order (later ones may use earlier ones).
@@ -91,6 +100,7 @@ fn comment(line: &str) -> Option<&str> {
 
 fn parse_block(start: u32, lines: &[&str]) -> Option<RequestSpec> {
     let mut name = None;
+    let (mut no_redirect, mut no_cookie_jar, mut prompts) = (false, false, Vec::new());
     let mut index = 0;
     // Before the request line: blank lines, comments, metadata and variables.
     let (method, url, row) = loop {
@@ -101,8 +111,18 @@ fn parse_block(start: u32, lines: &[&str]) -> Option<RequestSpec> {
             continue;
         }
         if let Some(text) = comment(line) {
-            if let Some(n) = text.trim().strip_prefix("@name") {
+            let text = text.trim();
+            if let Some(n) = text.strip_prefix("@name") {
                 name = Some(n.trim().trim_start_matches('=').trim().to_string()).filter(|n| !n.is_empty());
+            } else if let Some(prompt) = text.strip_prefix("@prompt ") {
+                let (name, description) = prompt.trim().split_once(char::is_whitespace).map(|(n, d)| (n, Some(d.trim().to_string()))).unwrap_or((prompt.trim(), None));
+                if !name.is_empty() {
+                    prompts.push(Prompt { name: name.to_string(), description });
+                }
+            } else if text == "@no-redirect" {
+                no_redirect = true;
+            } else if text == "@no-cookie-jar" {
+                no_cookie_jar = true;
             }
             continue;
         }
@@ -142,15 +162,9 @@ fn parse_block(start: u32, lines: &[&str]) -> Option<RequestSpec> {
             headers.push((key.trim().to_string(), value.trim().to_string()));
         }
     }
-    let body_text = lines[index.min(lines.len())..].join("\n").trim_end().to_string();
-    let body = if body_text.trim().is_empty() {
-        None
-    } else if let Some(path) = body_text.trim().strip_prefix("< ").filter(|p| !p.contains('\n')) {
-        Some(Body::File(path.trim().to_string()))
-    } else {
-        Some(Body::Text(body_text))
-    };
-    Some(RequestSpec { name, method, url, headers, body, row })
+    let body = lines[index.min(lines.len())..].join("\n").trim_end().to_string();
+    let body = (!body.trim().is_empty()).then_some(body);
+    Some(RequestSpec { name, method, url, headers, body, row, no_redirect, no_cookie_jar, prompts })
 }
 
 /// What `{{…}}` can refer to besides the file's variables.
@@ -159,6 +173,8 @@ pub trait Resolver {
     fn dynamic(&self, name: &str, args: &[&str]) -> Option<String>;
     /// `{{login.response.body.$.token}}`, `{{login.response.headers.Location}}`.
     fn response(&self, request: &str, path: &str) -> Option<String>;
+    /// `{{login.request.body.$.user}}`, `{{login.request.headers.X-Id}}`: what it sent.
+    fn request(&self, request: &str, path: &str) -> Option<String>;
 }
 
 /// Replaces every `{{…}}` in `text`. Variables are the environment's, then the file's
@@ -181,11 +197,13 @@ fn substitute_depth(text: &str, variables: &HashMap<String, String>, resolver: &
         };
         let expr = after[..close].trim();
         let value = if let Some(dynamic) = expr.strip_prefix('$') {
-            let mut parts = dynamic.split_whitespace();
-            let name = parts.next().unwrap_or_default();
-            resolver.dynamic(name, &parts.collect::<Vec<_>>())
+            let words = arguments(dynamic);
+            let (name, args) = words.split_first().map(|(n, a)| (n.as_str(), a)).unwrap_or(("", &[]));
+            resolver.dynamic(name, &args.iter().map(String::as_str).collect::<Vec<_>>())
         } else if let Some((request, path)) = expr.split_once(".response.") {
             resolver.response(request, path)
+        } else if let Some((request, path)) = expr.split_once(".request.") {
+            resolver.request(request, path)
         } else {
             variables.get(expr).map(|v| if depth < 8 { substitute_depth(v, variables, resolver, missing, depth + 1) } else { v.clone() })
         };
@@ -201,6 +219,28 @@ fn substitute_depth(text: &str, variables: &HashMap<String, String>, resolver: &
     }
     out.push_str(rest);
     out
+}
+
+/// `$datetime "DD MMM YYYY" -1 d` as words: quotes (double or single) keep spaces in one.
+fn arguments(text: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut chars = text.trim().chars().peekable();
+    while let Some(&c) = chars.peek() {
+        if c.is_whitespace() {
+            chars.next();
+        } else if c == '"' || c == '\'' {
+            chars.next();
+            words.push(chars.by_ref().take_while(|&d| d != c).collect());
+        } else {
+            let mut word = String::new();
+            while let Some(&d) = chars.peek().filter(|d| !d.is_whitespace()) {
+                word.push(d);
+                chars.next();
+            }
+            words.push(word);
+        }
+    }
+    words
 }
 
 /// Follows `$.a.b[0]` (JSONPath, the simple part) into `json`; strings come out unquoted.
@@ -261,7 +301,7 @@ https://example.com HTTP/1.1
         assert_eq!(all[0].name.as_deref(), Some("login"));
         assert_eq!((all[0].method.as_str(), all[0].url.as_str(), all[0].row), ("POST", "{{host}}/login", 4));
         assert_eq!(all[0].headers, [("Content-Type".to_string(), "application/json".to_string())]);
-        assert_eq!(all[0].body, Some(Body::Text("{\n  \"user\": \"ana\"\n}".into())));
+        assert_eq!(all[0].body.as_deref(), Some("{\n  \"user\": \"ana\"\n}"));
         assert_eq!(all[1].url, "{{api}}/me?expand=all&limit=5");
         assert_eq!(all[1].body, None);
         assert_eq!((all[2].method.as_str(), all[2].url.as_str()), ("GET", "https://example.com"));
@@ -279,7 +319,7 @@ https://example.com HTTP/1.1
     #[test]
     fn reads_a_body_from_a_file() {
         let request = request_at("POST http://x\n\n< ./payload.json\n", 0).unwrap();
-        assert_eq!(request.body, Some(Body::File("./payload.json".into())));
+        assert_eq!(request.body.as_deref(), Some("< ./payload.json"));
     }
 
     struct Fake;
@@ -290,6 +330,9 @@ https://example.com HTTP/1.1
         fn response(&self, request: &str, path: &str) -> Option<String> {
             (request == "login").then(|| format!("{request}/{path}"))
         }
+        fn request(&self, request: &str, path: &str) -> Option<String> {
+            (request == "login").then(|| format!("sent {request}/{path}"))
+        }
     }
 
     #[test]
@@ -298,7 +341,17 @@ https://example.com HTTP/1.1
         assert_eq!(substitute("{{api}}/x", &vars, &Fake).unwrap(), "http://localhost:5000/api/x");
         assert_eq!(substitute("{{ $processEnv HOME }}", &vars, &Fake).unwrap(), "env:HOME");
         assert_eq!(substitute("{{login.response.body.$.token}}", &vars, &Fake).unwrap(), "login/body.$.token");
+        assert_eq!(substitute("{{login.request.headers.X-Id}}", &vars, &Fake).unwrap(), "sent login/headers.X-Id");
         assert_eq!(substitute("{{nope}} {{other.response.body}} {{nope}}", &vars, &Fake), Err(vec!["nope".to_string(), "other.response.body".to_string()]));
+    }
+
+    #[test]
+    fn reads_metadata_and_quoted_arguments() {
+        let request = request_at("# @no-redirect\n// @no-cookie-jar\n# @prompt user Your user name\n# @prompt otp\nGET http://x\n", 0).unwrap();
+        assert!(request.no_redirect && request.no_cookie_jar);
+        assert_eq!(request.prompts, [Prompt { name: "user".into(), description: Some("Your user name".into()) }, Prompt { name: "otp".into(), description: None }]);
+        assert_eq!(arguments(r#"datetime "DD MMM YYYY" -1 d"#), ["datetime", "DD MMM YYYY", "-1", "d"]);
+        assert_eq!(arguments("datetime 'HH:mm'"), ["datetime", "HH:mm"]);
     }
 
     #[test]

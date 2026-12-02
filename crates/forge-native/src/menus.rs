@@ -912,6 +912,7 @@ fn tools_menu(platform: MenuPlatform, state: &MenuState, extensions: &ExtensionE
             MenuItem::action("Cancel Request", forge_http::CancelRequest),
             MenuItem::action("Request History…", forge_http::RequestHistory),
             MenuItem::action("Environment…", forge_http::SelectEnvironment),
+            MenuItem::action("Clear Cookies", forge_http::ClearCookies),
         ])),
     ];
     if state.has_solution {

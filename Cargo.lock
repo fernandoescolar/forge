@@ -3638,6 +3638,7 @@ name = "forge-http"
 version = "0.0.1-beta"
 dependencies = [
  "anyhow",
+ "base64",
  "chrono",
  "db",
  "editor",
@@ -3648,6 +3649,7 @@ dependencies = [
  "http_client",
  "language",
  "log",
+ "md-5",
  "multi_buffer",
  "project",
  "reqwest_client",
@@ -3656,6 +3658,7 @@ dependencies = [
  "serde_json",
  "serde_json_lenient",
  "settings",
+ "sha2",
  "tempfile",
  "theme",
  "theme_settings",

@@ -4,24 +4,26 @@
 //! named responses and dynamic values (`{{$guid}}`, `{{$timestamp}}`, …).
 
 mod agent_tools;
+pub mod cookies;
 pub mod history;
 pub mod parse;
+pub mod request;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow};
 use editor::Editor;
 use futures::AsyncReadExt as _;
 use gpui::{App, AppContext as _, Context, Entity, Global, WeakEntity, Window, actions};
-use http_client::{AsyncBody, HttpClient, HttpRequestExt as _, RedirectPolicy};
+use http_client::{AsyncBody, HttpClient, HttpRequestExt as _, RedirectPolicy, Url};
 use multi_buffer::{MultiBuffer, ToPoint as _};
 use serde_json::Value;
 use workspace::{Workspace, notifications::NotificationId};
 
-use crate::parse::{Body, RequestSpec, Resolver};
+use crate::parse::{RequestSpec, Resolver};
 
 actions!(http, [
     /// Chooses the environment (`http-client.env.json`) `.http` requests use.
@@ -29,7 +31,9 @@ actions!(http, [
     /// Stops the request the active `.http` file (or its response tab) is waiting on.
     CancelRequest,
     /// Lists the requests sent lately, to send one again.
-    RequestHistory
+    RequestHistory,
+    /// Forgets the cookies responses set, which later requests send back.
+    ClearCookies
 ]);
 
 /// Sends the HTTP request at the cursor in a `.http` file (or on `row`, for the run button).
@@ -72,6 +76,7 @@ pub fn init(cx: &mut App) {
         workspace.register_action(|ws, _: &SelectEnvironment, window, cx| select_environment(ws, window, cx));
         workspace.register_action(|ws, _: &CancelRequest, _, cx| cancel_request(ws, cx));
         workspace.register_action(|ws, _: &RequestHistory, window, cx| history::pick(ws, window, cx));
+        workspace.register_action(|ws, _: &ClearCookies, _, cx| clear_cookies(ws, cx));
     })
     .detach();
 }
@@ -88,13 +93,31 @@ struct HttpState {
     requests: HashMap<PathBuf, gpui::Task<()>>,
     /// Requests sent lately, newest last (see `history`).
     history: Option<Vec<history::Entry>>,
+    /// Cookies responses set, for every `.http` file (see `cookies`).
+    cookies: Arc<Mutex<cookies::Jar>>,
 }
 impl Global for HttpState {}
 
-#[derive(Clone, Debug)]
+/// A named request's response, and what it sent, for later requests' `{{name.response.…}}`
+/// and `{{name.request.…}}`.
+#[derive(Clone, Debug, Default)]
 pub struct Stored {
     pub headers: Vec<(String, String)>,
     pub body: String,
+    pub request_headers: Vec<(String, String)>,
+    pub request_body: String,
+}
+
+/// `headers.Name`, `body`, `body.*` or `body.$.json.path` of a request or response.
+fn lookup(headers: &[(String, String)], body: &str, path: &str) -> Option<String> {
+    if let Some(header) = path.strip_prefix("headers.") {
+        return headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(header)).map(|(_, v)| v.clone());
+    }
+    let body_path = path.strip_prefix("body")?;
+    match body_path.strip_prefix('.') {
+        None | Some("*") => Some(body.to_string()),
+        Some(json_path) => parse::json_path(&serde_json::from_str(body).ok()?, json_path),
+    }
 }
 
 /// An `http-client.env.json`: environment name → variables (`$shared` applies to all).
@@ -169,15 +192,13 @@ impl Resolver for FileResolver<'_> {
         let now = chrono::Utc::now();
         match name {
             "guid" | "uuid" | "randomUUID" => Some(uuid::Uuid::new_v4().to_string()),
-            "timestamp" => Some(now.timestamp().to_string()),
+            // `{{$timestamp -1 d}}`: an offset and its unit (y M w d h m s ms).
+            "timestamp" => Some(shift(now, args)?.timestamp().to_string()),
+            // `{{$datetime rfc1123|iso8601|"DD-MM-YYYY" [offset unit]}}`.
             "datetime" | "localDatetime" => {
-                let local = name == "localDatetime";
-                Some(match args.first().copied().unwrap_or("iso8601") {
-                    "rfc1123" if local => chrono::Local::now().to_rfc2822(),
-                    "rfc1123" => now.to_rfc2822(),
-                    _ if local => chrono::Local::now().to_rfc3339(),
-                    _ => now.to_rfc3339(),
-                })
+                let format = args.first().copied().unwrap_or("iso8601");
+                let at = shift(now, args.get(1..).unwrap_or_default())?;
+                Some(format_date(at, format, name == "localDatetime"))
             }
             "randomInt" => {
                 let min: i64 = args.first().and_then(|a| a.parse().ok()).unwrap_or(0);
@@ -201,31 +222,126 @@ impl Resolver for FileResolver<'_> {
 
     fn response(&self, request: &str, path: &str) -> Option<String> {
         let stored = self.responses.get(&(self.file.to_path_buf(), request.to_string()))?;
-        if let Some(header) = path.strip_prefix("headers.") {
-            return stored.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(header)).map(|(_, v)| v.clone());
-        }
-        let body_path = path.strip_prefix("body")?;
-        match body_path.strip_prefix('.') {
-            None | Some("*") => Some(stored.body.clone()),
-            Some(json_path) => parse::json_path(&serde_json::from_str(&stored.body).ok()?, json_path),
-        }
+        lookup(&stored.headers, &stored.body, path)
+    }
+
+    fn request(&self, request: &str, path: &str) -> Option<String> {
+        let stored = self.responses.get(&(self.file.to_path_buf(), request.to_string()))?;
+        lookup(&stored.request_headers, &stored.request_body, path)
     }
 }
 
+/// `now` moved by `[amount, unit]` (`-1 d`, `2 h`, `3 M`…); `now` itself with none.
+fn shift(now: chrono::DateTime<chrono::Utc>, args: &[&str]) -> Option<chrono::DateTime<chrono::Utc>> {
+    let (Some(amount), Some(unit)) = (args.first(), args.get(1)) else { return Some(now) };
+    let amount: i64 = amount.parse().ok()?;
+    let months = |count: i64| {
+        let delta = chrono::Months::new(u32::try_from(count.unsigned_abs()).ok()?);
+        if count < 0 { now.checked_sub_months(delta) } else { now.checked_add_months(delta) }
+    };
+    match *unit {
+        "y" => months(amount.checked_mul(12)?),
+        "M" => months(amount),
+        "w" => now.checked_add_signed(chrono::TimeDelta::try_weeks(amount)?),
+        "d" => now.checked_add_signed(chrono::TimeDelta::try_days(amount)?),
+        "h" => now.checked_add_signed(chrono::TimeDelta::try_hours(amount)?),
+        "m" => now.checked_add_signed(chrono::TimeDelta::try_minutes(amount)?),
+        "s" => now.checked_add_signed(chrono::TimeDelta::try_seconds(amount)?),
+        "ms" => now.checked_add_signed(chrono::TimeDelta::try_milliseconds(amount)?),
+        _ => None,
+    }
+}
+
+/// `at` as `rfc1123`, `iso8601` or a Day.js format (`YYYY-MM-DD HH:mm:ss`), in UTC or
+/// this machine's time zone.
+fn format_date(at: chrono::DateTime<chrono::Utc>, format: &str, local: bool) -> String {
+    let local_at = at.with_timezone(&chrono::Local);
+    match format {
+        "rfc1123" if local => local_at.to_rfc2822(),
+        "rfc1123" => at.format("%a, %d %b %Y %H:%M:%S GMT").to_string(),
+        "iso8601" if local => local_at.to_rfc3339_opts(chrono::SecondsFormat::Millis, false),
+        "iso8601" => at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        custom if local => local_at.format(&dayjs_to_chrono(custom)).to_string(),
+        custom => at.format(&dayjs_to_chrono(custom)).to_string(),
+    }
+}
+
+/// A Day.js format (as REST Client takes) in chrono's terms: `YYYY` → `%Y`, `[text]` as is.
+fn dayjs_to_chrono(format: &str) -> String {
+    const TOKENS: &[(&str, &str)] = &[
+        ("YYYY", "%Y"), ("YY", "%y"), ("MMMM", "%B"), ("MMM", "%b"), ("MM", "%m"), ("M", "%-m"),
+        ("DD", "%d"), ("D", "%-d"), ("dddd", "%A"), ("ddd", "%a"), ("HH", "%H"), ("H", "%-H"),
+        ("hh", "%I"), ("h", "%-I"), ("mm", "%M"), ("m", "%-M"), ("ss", "%S"), ("s", "%-S"),
+        ("SSS", "%3f"), ("A", "%p"), ("a", "%P"), ("ZZ", "%z"), ("Z", "%:z"), ("X", "%s"),
+    ];
+    let mut out = String::new();
+    let mut rest = format;
+    'outer: while let Some(c) = rest.chars().next() {
+        if c == '[' {
+            let end = rest.find(']').unwrap_or(rest.len());
+            out.push_str(&rest[1..end].replace('%', "%%"));
+            rest = rest.get(end + 1..).unwrap_or_default();
+            continue;
+        }
+        for (token, replacement) in TOKENS {
+            if let Some(after) = rest.strip_prefix(token) {
+                out.push_str(replacement);
+                rest = after;
+                continue 'outer;
+            }
+        }
+        if c == '%' {
+            out.push_str("%%");
+        } else {
+            out.push(c);
+        }
+        rest = &rest[c.len_utf8()..];
+    }
+    out
+}
+
 /// A request ready to send.
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Resolved {
     pub name: Option<String>,
     pub method: String,
     pub url: String,
     pub headers: Vec<(String, String)>,
+    /// The body as text; with a binary file in it (see `bytes`), that file as `< path (N bytes)`.
     pub body: Option<String>,
+    /// The body to send when it isn't text. Not kept in the history.
+    #[serde(skip)]
+    pub bytes: Option<Vec<u8>>,
+    #[serde(default)]
+    pub no_redirect: bool,
+    #[serde(default)]
+    pub no_cookie_jar: bool,
+}
+
+impl Resolved {
+    fn body_bytes(&self) -> Option<Vec<u8>> {
+        self.bytes.clone().or_else(|| self.body.clone().map(String::into_bytes))
+    }
 }
 
 /// Resolves `spec`'s variables. Errors name the variables nothing defines.
 pub fn resolve(spec: &RequestSpec, text: &str, file: &Path, environment: Option<&str>, envs: &Environments, responses: &HashMap<(PathBuf, String), Stored>) -> Result<Resolved> {
+    resolve_with(spec, text, file, environment, envs, responses, &HashMap::new())
+}
+
+/// [`resolve`], with the values the user gave for the request's `# @prompt`s.
+pub fn resolve_with(
+    spec: &RequestSpec,
+    text: &str,
+    file: &Path,
+    environment: Option<&str>,
+    envs: &Environments,
+    responses: &HashMap<(PathBuf, String), Stored>,
+    prompted: &HashMap<String, String>,
+) -> Result<Resolved> {
     let mut variables = envs.variables(environment);
     variables.extend(parse::file_variables(text));
+    variables.extend(prompted.clone());
     let resolver = FileResolver { file, responses };
     let mut missing = Vec::new();
     let mut sub = |value: &str| parse::substitute(value, &variables, &resolver).unwrap_or_else(|names| {
@@ -233,13 +349,32 @@ pub fn resolve(spec: &RequestSpec, text: &str, file: &Path, environment: Option<
         String::new()
     });
     let url = sub(&spec.url);
-    let headers = spec.headers.iter().map(|(k, v)| (k.clone(), sub(v))).collect();
-    let body = match &spec.body {
-        None => None,
-        Some(Body::Text(text)) => Some(sub(text)),
-        Some(Body::File(path)) => {
-            let path = file.parent().unwrap_or(Path::new(".")).join(path);
-            Some(std::fs::read_to_string(&path).with_context(|| format!("cannot read the body from {}", path.display()))?)
+    let mut headers: Vec<(String, String)> = spec.headers.iter().map(|(k, v)| {
+        let value = sub(v);
+        let value = if k.eq_ignore_ascii_case("authorization") { request::encode_basic_auth(&value).unwrap_or(value) } else { value };
+        (k.clone(), value)
+    }).collect();
+    let url = request::encode_url(&request::complete_url(&url, &headers));
+    let header = |headers: &[(String, String)], name: &str| headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.to_ascii_lowercase()).unwrap_or_default();
+    let content_type = header(&headers, "content-type");
+    let graphql = header(&headers, "x-request-type") == "graphql";
+    let (body, bytes) = match &spec.body {
+        None => (None, None),
+        Some(template) if graphql => {
+            headers.retain(|(k, _)| !k.eq_ignore_ascii_case("x-request-type"));
+            if content_type.is_empty() {
+                headers.push(("Content-Type".into(), "application/json".into()));
+            }
+            (Some(request::graphql_body(&sub(template))), None)
+        }
+        Some(template) if content_type.starts_with("application/x-www-form-urlencoded") => (Some(request::form_body(template, &mut sub)), None),
+        Some(template) => {
+            let dir = file.parent().unwrap_or(Path::new("."));
+            let (bytes, shown) = request::body_with_files(template, dir, content_type.starts_with("multipart/"), &mut sub)?;
+            match String::from_utf8(bytes) {
+                Ok(text) => (Some(text), None),
+                Err(e) => (Some(shown), Some(e.into_bytes())),
+            }
         }
     };
     if !missing.is_empty() {
@@ -251,7 +386,16 @@ pub fn resolve(spec: &RequestSpec, text: &str, file: &Path, environment: Option<
         };
         return Err(anyhow!("undefined: {}{hint}", missing.join(", ")));
     }
-    Ok(Resolved { name: spec.name.clone(), method: spec.method.clone(), url, headers, body })
+    Ok(Resolved {
+        name: spec.name.clone(),
+        method: spec.method.clone(),
+        url,
+        headers,
+        body,
+        bytes,
+        no_redirect: spec.no_redirect,
+        no_cookie_jar: spec.no_cookie_jar,
+    })
 }
 
 /// What came back.
@@ -285,15 +429,95 @@ pub async fn send_streaming(client: Arc<dyn HttpClient>, request: &Resolved, pro
 
 /// [`send_streaming`], keeping `max_body` bytes of body in memory: past that, the whole
 /// body is written to a file in Forge's temporary folder as it arrives.
-pub async fn send_limited(client: Arc<dyn HttpClient>, request: &Resolved, max_body: usize, mut progress: impl FnMut(&Exchange)) -> Result<Exchange> {
+pub async fn send_limited(client: Arc<dyn HttpClient>, request: &Resolved, max_body: usize, progress: impl FnMut(&Exchange)) -> Result<Exchange> {
+    send_with(client, request, max_body, None, progress).await
+}
+
+/// Redirects followed, at most.
+const MAX_REDIRECTS: usize = 10;
+
+/// [`send_limited`], with the cookies of `jar` (unless the request says `@no-cookie-jar`).
+/// Redirects are followed here rather than by the client, so that cookies set on the way
+/// (a login answering `302` with its session) are kept, and a `401` asking for Digest
+/// credentials is answered once with those of `Authorization: Digest user password`.
+pub async fn send_with(client: Arc<dyn HttpClient>, request: &Resolved, max_body: usize, jar: Option<Arc<Mutex<cookies::Jar>>>, mut progress: impl FnMut(&Exchange)) -> Result<Exchange> {
     use std::io::Write as _;
-    let mut builder = http_client::Request::builder().method(request.method.as_str()).uri(request.url.as_str()).follow_redirects(RedirectPolicy::FollowLimit(10)).timeout(TIMEOUT);
-    for (key, value) in &request.headers {
-        builder = builder.header(key.as_str(), value.as_str());
+    let jar = jar.filter(|_| !request.no_cookie_jar);
+    let mut method = request.method.clone();
+    let mut url = request.url.clone();
+    let mut body = request.body_bytes();
+    let mut headers = request.headers.clone();
+    let authorization = |headers: &[(String, String)]| headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("authorization")).map(|(_, v)| v.clone());
+    // `Digest user password` isn't something to send: it answers the server's challenge.
+    let digest = authorization(&headers).and_then(|value| request::digest_credentials(&value));
+    if digest.is_some() {
+        headers.retain(|(k, _)| !k.eq_ignore_ascii_case("authorization"));
     }
-    let body = request.body.clone().map(AsyncBody::from).unwrap_or_else(AsyncBody::empty);
+    let mut digest_answered = false;
+    let mut redirects = 0;
     let started = Instant::now();
-    let mut response = client.send(builder.body(body)?).await?;
+    let mut response = loop {
+        let parsed = Url::parse(&url).ok();
+        let mut sent = headers.clone();
+        if let (Some(jar), Some(parsed)) = (&jar, &parsed) {
+            let from_jar = jar.lock().ok().and_then(|mut jar| jar.header(parsed, chrono::Utc::now().timestamp()));
+            if let Some(from_jar) = from_jar {
+                match sent.iter_mut().find(|(k, _)| k.eq_ignore_ascii_case("cookie")) {
+                    Some((_, value)) => *value = cookies::merge(value, &from_jar),
+                    None => sent.push(("Cookie".into(), from_jar)),
+                }
+            }
+        }
+        let mut builder = http_client::Request::builder().method(method.as_str()).uri(url.as_str()).follow_redirects(RedirectPolicy::NoFollow).timeout(TIMEOUT);
+        for (key, value) in &sent {
+            builder = builder.header(key.as_str(), value.as_str());
+        }
+        let response = client.send(builder.body(body.clone().map(AsyncBody::from).unwrap_or_else(AsyncBody::empty))?).await?;
+        if let (Some(jar), Some(parsed)) = (&jar, &parsed)
+            && let Ok(mut jar) = jar.lock()
+        {
+            let now = chrono::Utc::now().timestamp();
+            for value in response.headers().get_all("set-cookie") {
+                jar.store(parsed, value.to_str().unwrap_or_default(), now);
+            }
+        }
+        let status = response.status().as_u16();
+        if let (401, Some((user, password)), Some(parsed), false) = (status, &digest, &parsed, digest_answered) {
+            let cnonce = uuid::Uuid::new_v4().simple().to_string();
+            let answer = response
+                .headers()
+                .get_all("www-authenticate")
+                .iter()
+                .find_map(|challenge| request::digest_answer(challenge.to_str().ok()?, &method, parsed, user, password, &cnonce));
+            if let Some(answer) = answer {
+                headers.push(("Authorization".into(), answer));
+                digest_answered = true;
+                continue;
+            }
+        }
+        let location = response.headers().get("location").and_then(|l| l.to_str().ok()).map(str::to_string);
+        if let (301 | 302 | 303 | 307 | 308, Some(location), Some(parsed), false) = (status, location, &parsed, request.no_redirect) {
+            if redirects >= MAX_REDIRECTS {
+                return Err(anyhow!("more than {MAX_REDIRECTS} redirects (the last to {location})"));
+            }
+            let next = parsed.join(&location).with_context(|| format!("can't follow the redirect to {location}"))?;
+            // As browsers do: 303, and 301/302 after anything but GET or HEAD, go on as GET
+            // without the body; 307 and 308 repeat the request as it was.
+            if status == 303 || (matches!(status, 301 | 302) && !matches!(method.as_str(), "GET" | "HEAD")) {
+                method = if method == "HEAD" { method } else { "GET".into() };
+                body = None;
+                headers.retain(|(k, _)| !k.eq_ignore_ascii_case("content-type") && !k.eq_ignore_ascii_case("content-length"));
+            }
+            // Credentials don't go to another site.
+            if next.host_str() != parsed.host_str() {
+                headers.retain(|(k, _)| !k.eq_ignore_ascii_case("authorization"));
+            }
+            url = next.to_string();
+            redirects += 1;
+            continue;
+        }
+        break response;
+    };
     let mut exchange = Exchange {
         status: response.status().as_u16(),
         reason: response.status().canonical_reason().unwrap_or_default().to_string(),
@@ -476,14 +700,9 @@ pub fn send_at_cursor(workspace: &mut Workspace, row: Option<u32>, window: &mut 
     let Some(spec) = parse::request_at(&text, row.unwrap_or(cursor_row)) else {
         return toast(workspace, "There is no request here.", cx);
     };
-    let envs = Environments::find(file.parent().unwrap_or(Path::new("/")));
-    let state = cx.global::<HttpState>();
-    let environment = envs.pick(state.environment.as_deref());
-    let resolved = match resolve(&spec, &text, &file, environment.as_deref(), &envs, &state.responses) {
-        Ok(resolved) => resolved,
-        Err(e) => return toast(workspace, format!("Can't send the request: {e:#}"), cx),
-    };
-    dispatch(workspace, file, resolved, environment, window, cx);
+    if let Err(e) = send_spec(workspace, &file, &text, spec, None, window, cx) {
+        toast(workspace, format!("Can't send the request: {e:#}"), cx);
+    }
 }
 
 /// How a request sent from code (see [`send_request_at`], [`send_adhoc`]) went: what was
@@ -499,24 +718,59 @@ pub struct Outcome {
 pub fn send_request_at(workspace: &mut Workspace, file: &Path, row: u32, window: &mut Window, cx: &mut Context<Workspace>) -> Result<futures::channel::oneshot::Receiver<Outcome>> {
     let text = std::fs::read_to_string(file).with_context(|| format!("can't read {}", file.display()))?;
     let spec = parse::request_at(&text, row).ok_or_else(|| anyhow!("there is no request on line {}", row + 1))?;
-    send_spec(workspace, file, &text, spec, window, cx)
+    let (tx, rx) = futures::channel::oneshot::channel();
+    send_spec(workspace, file, &text, spec, Some(tx), window, cx)?;
+    Ok(rx)
 }
 
 /// Sends a request that isn't in a `.http` file, resolved as if it were in `file` (its
 /// environments and `{{variables}}`), and shown in that file's response tab.
 pub fn send_adhoc(workspace: &mut Workspace, file: &Path, method: &str, url: &str, headers: Vec<(String, String)>, body: Option<String>, window: &mut Window, cx: &mut Context<Workspace>) -> Result<futures::channel::oneshot::Receiver<Outcome>> {
-    let spec = parse::RequestSpec { name: None, method: method.to_uppercase(), url: url.to_string(), headers, body: body.map(parse::Body::Text), row: 0 };
-    send_spec(workspace, file, "", spec, window, cx)
+    let spec = parse::RequestSpec { method: method.to_uppercase(), url: url.to_string(), headers, body, ..Default::default() };
+    let (tx, rx) = futures::channel::oneshot::channel();
+    send_spec(workspace, file, "", spec, Some(tx), window, cx)?;
+    Ok(rx)
 }
 
-fn send_spec(workspace: &mut Workspace, file: &Path, text: &str, spec: parse::RequestSpec, window: &mut Window, cx: &mut Context<Workspace>) -> Result<futures::channel::oneshot::Receiver<Outcome>> {
-    let envs = Environments::find(file.parent().unwrap_or(Path::new("/")));
-    let state = cx.global::<HttpState>();
-    let environment = envs.pick(state.environment.as_deref());
-    let resolved = resolve(&spec, text, file, environment.as_deref(), &envs, &state.responses)?;
-    let (tx, rx) = futures::channel::oneshot::channel();
-    dispatch_reporting(workspace, file.to_path_buf(), resolved, environment, Some(tx), window, cx);
-    Ok(rx)
+/// Resolves and sends `spec`, first asking the user for its `# @prompt` values, one after
+/// another (dismissing one doesn't send it). Errors resolving it before any prompt are
+/// returned; after them, they show in a toast.
+fn send_spec(workspace: &mut Workspace, file: &Path, text: &str, spec: parse::RequestSpec, done: Option<futures::channel::oneshot::Sender<Outcome>>, window: &mut Window, cx: &mut Context<Workspace>) -> Result<()> {
+    let send = move |workspace: &mut Workspace, file: &Path, text: &str, spec: &parse::RequestSpec, prompted: &HashMap<String, String>, done, window: &mut Window, cx: &mut Context<Workspace>| -> Result<()> {
+        let envs = Environments::find(file.parent().unwrap_or(Path::new("/")));
+        let state = cx.global::<HttpState>();
+        let environment = envs.pick(state.environment.as_deref());
+        let resolved = resolve_with(spec, text, file, environment.as_deref(), &envs, &state.responses, prompted)?;
+        dispatch_reporting(workspace, file.to_path_buf(), resolved, environment, done, window, cx);
+        Ok(())
+    };
+    if spec.prompts.is_empty() {
+        return send(workspace, file, text, &spec, &HashMap::new(), done, window, cx);
+    }
+    let (file, text) = (file.to_path_buf(), text.to_string());
+    let prompts = spec.prompts.clone();
+    ask_prompts(workspace, prompts, HashMap::new(), window, cx, Box::new(move |prompted, workspace, window, cx| {
+        if let Err(e) = send(workspace, &file, &text, &spec, &prompted, done, window, cx) {
+            toast(workspace, format!("Can't send the request: {e:#}"), cx);
+        }
+    }));
+    Ok(())
+}
+
+type Prompted = Box<dyn FnOnce(HashMap<String, String>, &mut Workspace, &mut Window, &mut Context<Workspace>)>;
+
+/// Asks for each of `prompts` in turn, then calls `done` with every answer.
+fn ask_prompts(workspace: &mut Workspace, mut prompts: Vec<parse::Prompt>, mut answers: HashMap<String, String>, window: &mut Window, cx: &mut Context<Workspace>, done: Prompted) {
+    if prompts.is_empty() {
+        return done(answers, workspace, window, cx);
+    }
+    let prompt = prompts.remove(0);
+    let placeholder = prompt.description.clone().unwrap_or_else(|| format!("Value for {{{{{}}}}}", prompt.name));
+    let weak = cx.entity().downgrade();
+    forge_ui::pick::ask(workspace, &placeholder, "", window, cx, move |value, window, cx| {
+        answers.insert(prompt.name, value);
+        forge_ui::pick::defer_workspace(weak, window, cx, move |workspace, window, cx| ask_prompts(workspace, prompts, answers, window, cx, done));
+    });
 }
 
 /// Sends `resolved` for the `.http` file `file`: its response tab shows the response as
@@ -528,6 +782,7 @@ pub(crate) fn dispatch(workspace: &mut Workspace, file: PathBuf, resolved: Resol
 /// [`dispatch`], telling `done` how it went.
 fn dispatch_reporting(workspace: &mut Workspace, file: PathBuf, resolved: Resolved, environment: Option<String>, done: Option<futures::channel::oneshot::Sender<Outcome>>, window: &mut Window, cx: &mut Context<Workspace>) {
     let client = cx.http_client();
+    let jar = cx.global::<HttpState>().cookies.clone();
     let view = response_view(workspace, &file, window, cx);
     set_text(&view, format!("// Sending {} {}…\n", resolved.method, resolved.url), false, cx);
     let task_file = file.clone();
@@ -541,7 +796,7 @@ fn dispatch_reporting(workspace: &mut Workspace, file: PathBuf, resolved: Resolv
             let resolved = resolved.clone();
             async move {
                 let mut sent = 0;
-                send_streaming(client, &resolved, |partial| {
+                send_with(client, &resolved, MAX_BODY, Some(jar), |partial| {
                     let arrived = Arrived::since(partial, sent);
                     sent = partial.body.len();
                     updates_tx.unbounded_send(arrived).ok();
@@ -579,7 +834,12 @@ fn dispatch_reporting(workspace: &mut Workspace, file: PathBuf, resolved: Resolv
             .await;
         cx.update(|_, cx| {
             if let (Ok(exchange), Some(name)) = (&result, &resolved.name) {
-                let stored = Stored { headers: exchange.headers.clone(), body: String::from_utf8_lossy(&exchange.body).into_owned() };
+                let stored = Stored {
+                    headers: exchange.headers.clone(),
+                    body: String::from_utf8_lossy(&exchange.body).into_owned(),
+                    request_headers: resolved.headers.clone(),
+                    request_body: resolved.body.clone().unwrap_or_default(),
+                };
                 cx.global_mut::<HttpState>().responses.insert((file.clone(), name.clone()), stored);
             }
             history::record(&file, &resolved, environment.as_deref(), result.as_ref().ok(), cx);
@@ -689,6 +949,19 @@ fn file_of_active_item(workspace: &Workspace, cx: &App) -> Option<PathBuf> {
     }
     let active = workspace.active_item(cx)?.downcast::<Editor>()?;
     cx.global::<HttpState>().views.iter().find(|(_, view)| view.upgrade().as_ref() == Some(&active)).map(|(file, _)| file.clone())
+}
+
+fn clear_cookies(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
+    let jar = cx.global::<HttpState>().cookies.clone();
+    let message = match jar.lock() {
+        Ok(jar) if jar.is_empty() => "There are no cookies to forget.",
+        Ok(mut jar) => {
+            jar.clear();
+            "Cookies forgotten: later requests start without them."
+        }
+        Err(_) => "Can't reach the cookies.",
+    };
+    toast(workspace, message, cx);
 }
 
 fn cancel_request(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
