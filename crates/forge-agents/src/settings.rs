@@ -224,7 +224,7 @@ pub fn presets() -> Vec<AgentSpec> {
     let npx = |id: &str, package: &str| AgentSpec { id: id.into(), command: "npx".into(), args: vec!["-y".into(), package.into()], env: vec![], cwd: None };
     vec![
         // Pinned like assets/agents.json: what this Forge was tested with.
-        npx("claude", "@agentclientprotocol/claude-agent-acp@0.95.0"),
+        npx("claude", "@agentclientprotocol/claude-agent-acp@0.113.0"),
         npx("codex", "@agentclientprotocol/codex-acp@2.2.2"),
         AgentSpec { id: "gemini".into(), command: "gemini".into(), args: vec!["--acp".into()], env: vec![], cwd: None },
         AgentSpec { id: "copilot".into(), command: "npx".into(), args: ["-y", "@github/copilot@1.0.103", "--acp", "--stdio"].map(String::from).to_vec(), env: vec![], cwd: None },

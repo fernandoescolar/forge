@@ -14,6 +14,8 @@ impl Thread {
                     Entry::User(text, context) => RecordEntry::User { text: text.clone(), context: context.clone() },
                     Entry::Agent(md) => RecordEntry::Agent { text: md.read(cx).source().to_string() },
                     Entry::Thought(md) => RecordEntry::Thought { text: md.read(cx).source().to_string() },
+                    // A subagent's steps: its own call says what it did.
+                    Entry::Tool { parent: Some(_), .. } => return None,
                     Entry::Tool { title, kind, status, .. } => RecordEntry::Tool { title: title.clone(), kind: kind.clone(), status: status.clone() },
                     Entry::Plan(items) => RecordEntry::Plan { items: items.clone() },
                     Entry::Permission { title, resolved, .. } => RecordEntry::System { text: format!("Permission: {title} → {}", resolved.clone().unwrap_or_else(|| "pending".into())) },
@@ -82,7 +84,7 @@ impl Thread {
                 RecordEntry::Agent { text } => Entry::Agent(cx.new(|cx| Markdown::new(text.clone().into(), Some(self.languages.clone()), None, cx))),
                 RecordEntry::Thought { text } => Entry::Thought(cx.new(|cx| Markdown::new(text.clone().into(), Some(self.languages.clone()), None, cx))),
                 RecordEntry::Tool { title, kind, status } => {
-                    Entry::Tool { id: String::new(), title: title.clone(), kind: kind.clone(), status: status.clone(), detail: None, terminal: None, diffs: vec![], command: None }
+                    Entry::Tool { id: String::new(), title: title.clone(), kind: kind.clone(), status: status.clone(), detail: None, terminal: None, diffs: vec![], command: None, parent: None }
                 }
                 RecordEntry::Plan { items } => Entry::Plan(items.clone()),
                 RecordEntry::System { text } => Entry::System(text.clone(), Color::Muted),

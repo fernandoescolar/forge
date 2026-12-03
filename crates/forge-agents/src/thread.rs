@@ -44,6 +44,7 @@ mod side_sessions;
 mod sign_in;
 mod tool_dispatch;
 mod tool_display;
+mod typing;
 mod worktree_ops;
 
 use tool_display::{tool_detail, tool_location, tool_terminal, tool_title};
@@ -85,7 +86,9 @@ pub(crate) enum Entry {
     Agent(Entity<Markdown>),
     Thought(Entity<Markdown>),
     /// `command`: the command line of a command whose title is the agent's description of it.
-    Tool { id: String, title: String, kind: String, status: String, detail: Option<String>, terminal: Option<String>, diffs: Vec<DiffView>, command: Option<String> },
+    /// `parent`: the tool call of the subagent that made it (Claude's Agent/Task), shown in
+    /// that call's card instead of a row of its own.
+    Tool { id: String, title: String, kind: String, status: String, detail: Option<String>, terminal: Option<String>, diffs: Vec<DiffView>, command: Option<String>, parent: Option<String> },
     Plan(Vec<(String, String)>),
     /// `tool_call_id`: the tool call it asks about; its card shows the question when it is
     /// in the thread (instead of a second card).
@@ -432,6 +435,12 @@ pub struct Thread {
     resume: Option<SessionRecord>,
     /// Ignore replayed updates while `session/load` runs: the saved transcript is shown.
     replaying: bool,
+    /// The agent's text waiting to be shown, a few characters at a time (`typing`).
+    typing: typing::Typing,
+    /// Whether its text is typed out (not in tests, which read it as it comes).
+    typewriter: bool,
+    /// When the agent last said anything (or the turn started).
+    last_news: std::time::Instant,
     started_at: u64,
     location: Option<AgentLocation>,
     /// What this thread was built from, for new threads like it.
@@ -611,6 +620,9 @@ impl Thread {
             history_dir,
             resume: None,
             replaying: false,
+            typing: typing::Typing::default(),
+            typewriter: !cfg!(test),
+            last_news: std::time::Instant::now(),
             started_at: history::now(),
             location: None,
             config,
@@ -1095,6 +1107,7 @@ impl Thread {
             self.diagnostics_before = self.project.upgrade().map(|p| crate::verify::diagnostic_counts(&p, cx)).unwrap_or_default();
         }
         self.status = Status::Busy;
+        self.last_news = std::time::Instant::now();
         let rt = self.runtime.clone();
         cx.spawn(async move |this, cx| {
             blocks.extend(extras.await);
@@ -1119,7 +1132,8 @@ impl Thread {
                 }
             }
             let result = Tokio::spawn_result(cx, async move { Ok(rt.prompt_content(&agent, &session, blocks).await?) }).await;
-            this.update(cx, |this, cx| {
+            // The turn ends once its text is out.
+            this.update(cx, |this, cx| this.after_typing(move |this, cx| {
                 if this.status == Status::Busy {
                     this.status = Status::Ready;
                 }
@@ -1150,7 +1164,7 @@ impl Thread {
                 this.check_changed_files(cx);
                 this.send_next_queued(cx);
                 this.changed(cx);
-            })
+            }, cx))
             .ok();
         })
         .detach();
@@ -1246,6 +1260,11 @@ impl Thread {
         commands
     }
 
+    /// How long the agent has said nothing (usage reports don't count).
+    pub(crate) fn quiet_for(&self) -> std::time::Duration {
+        self.last_news.elapsed()
+    }
+
     /// What the agent is doing now, while it works, and whether it is waiting for the user.
     pub(crate) fn activity(&self) -> Option<(String, bool)> {
         if self.status != Status::Busy {
@@ -1269,8 +1288,19 @@ impl Thread {
             return Some((format!("Waiting for you: {title}"), true));
         }
         let running = self.entries.iter().rev().take_while(|e| !matches!(e, Entry::User(..))).find_map(|e| match e {
-            Entry::Tool { title, status, .. } if status == "in_progress" || status == "pending" => Some(title.clone()),
+            Entry::Tool { title, status, parent, .. } if status == "in_progress" || status == "pending" => Some((title.clone(), parent.clone())),
             _ => None,
+        });
+        // A subagent's step, with what the subagent is for.
+        let running = running.map(|(title, parent)| {
+            let subagent = parent.and_then(|p| self.entries.iter().find_map(|e| match e {
+                Entry::Tool { id, title, .. } if *id == p => Some(title.clone()),
+                _ => None,
+            }));
+            match subagent {
+                Some(task) => format!("{task}: {title}"),
+                None => title,
+            }
         });
         if let Some(title) = running {
             return Some((title, false));
@@ -1278,6 +1308,9 @@ impl Thread {
         Some(match self.entries.last() {
             Some(Entry::Thought(_)) => ("Thinking".into(), false),
             Some(Entry::Agent(_)) => ("Writing the answer".into(), false),
+            // Nothing comes while the model reads your message or a tool's result: agents
+            // often keep its thinking (and its answer, until it is whole) to themselves.
+            Some(Entry::User(..) | Entry::Tool { .. }) => ("Thinking".into(), false),
             _ => ("Working".into(), false),
         })
     }
@@ -1320,6 +1353,7 @@ impl Thread {
                 return;
             }
             AgentEvent::Exited { agent_id, code } if ours(&agent_id) => {
+                self.flush_typing(window, cx);
                 self.persist(cx);
                 self.connected = None;
                 self.status = Status::Disconnected;
@@ -1343,6 +1377,8 @@ impl Thread {
                 self.answer_permission(request_id, None, cx);
             }
             AgentEvent::PermissionRequested { agent_id, request_id, params } if ours(&agent_id) => {
+                // Its tool call may still wait behind text being typed.
+                self.flush_typing(window, cx);
                 let title = params.pointer("/toolCall/title").and_then(Value::as_str).unwrap_or("The agent wants to run a tool").to_string();
                 let mut options: Vec<PermissionOption> = params
                     .get("options")
@@ -1430,7 +1466,7 @@ impl Thread {
             AgentEvent::Notification { agent_id, method, params } if ours(&agent_id) && method == "session/update" => {
                 let session_matches = self.connected.as_ref().is_none_or(|(_, s)| params.get("sessionId").and_then(Value::as_str) == Some(s.as_str()));
                 if session_matches && !self.replaying {
-                    self.apply_update(params.get("update").cloned().unwrap_or_default(), window, cx);
+                    self.receive_update(params.get("update").cloned().unwrap_or_default(), window, cx);
                 }
             }
             _ => return,
@@ -1491,6 +1527,7 @@ impl Thread {
                     detail: tool_detail(&u),
                     terminal: tool_terminal(&u).or(display),
                     diffs,
+                    parent: u.pointer("/_meta/claudeCode/parentToolUseId").and_then(Value::as_str).map(str::to_string),
                 })
             }
             "tool_call_update" => {
@@ -1536,6 +1573,58 @@ impl Thread {
                 // before (the tool call's diff) and as it is now on disk.
                 if completed {
                     self.record_tool_edits(&id, cx);
+                }
+            }
+            "compaction_update" => {
+                let id = str_of("compactionId").unwrap_or_else(|| "compaction".into());
+                let summary = u.get("summary").and_then(Value::as_array).map(|parts| parts.iter().filter_map(|p| p.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join("\n\n")).filter(|s| !s.is_empty());
+                let (status, detail) = match str_of("status").as_deref() {
+                    Some("completed") => ("completed", summary),
+                    Some("failed") => ("failed", Some(str_of("error").unwrap_or_else(|| "The conversation couldn't be compacted.".into()))),
+                    Some("cancelled") => ("failed", Some("Cancelled.".to_string())),
+                    _ => ("in_progress", None),
+                };
+                let existing = self.entries.iter_mut().find_map(|e| match e {
+                    Entry::Tool { id: tid, title, status, detail, .. } if *tid == id => Some((title, status, detail)),
+                    _ => None,
+                });
+                match existing {
+                    Some((t, s, d)) => {
+                        if status == "completed" {
+                            *t = "Compacted the conversation".into();
+                        }
+                        *s = status.into();
+                        if detail.is_some() {
+                            *d = detail;
+                        }
+                    }
+                    None => self.entries.push(Entry::Tool {
+                        id,
+                        title: "Compacting the conversation".into(),
+                        kind: "think".into(),
+                        status: status.into(),
+                        detail,
+                        terminal: None,
+                        diffs: vec![],
+                        command: None,
+                        parent: None,
+                    }),
+                }
+            }
+            "notice" => {
+                let title = str_of("title").unwrap_or_default();
+                let text = match str_of("description") {
+                    Some(d) if !title.is_empty() => format!("{title}: {d}"),
+                    Some(d) => d,
+                    None => title,
+                };
+                let color = match str_of("severity").as_deref() {
+                    Some("error") => Color::Error,
+                    Some("warning") => Color::Warning,
+                    _ => Color::Muted,
+                };
+                if !text.is_empty() {
+                    self.system(text, color);
                 }
             }
             "usage_update" => self.usage.apply_update(&u),

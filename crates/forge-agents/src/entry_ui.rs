@@ -134,7 +134,7 @@ pub(crate) fn render_entry(thread: &Thread, handle: &WeakEntity<Thread>, ix: usi
             .child(h_flex().gap_1().child(Icon::new(IconName::ToolThink).size(IconSize::Small).color(Color::Muted)).child(Label::new("Thinking").size(LabelSize::Small).color(Color::Muted)))
             .child(div().opacity(0.7).child(chat_markdown(md, ix, window, cx)))
             .into_any_element(),
-        Entry::Tool { id, title, kind, status, detail, terminal, diffs, command } => {
+        Entry::Tool { id, title, kind, status, detail, terminal, diffs, command, .. } => {
             let terminal_view = terminal.as_ref().and_then(|t| thread.terminal_view(t));
             // The permission request about this tool call, shown inside its card.
             let permission = thread.entries.iter().find_map(|e| match e {

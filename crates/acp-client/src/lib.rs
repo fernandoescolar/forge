@@ -376,6 +376,9 @@ impl AgentService for AcpRuntime {
                     "fs": {"readTextFile": true, "writeTextFile": true},
                     "terminal": self.terminals.is_some(),
                     "auth": {"terminal": self.terminal_auth},
+                    // Context compaction as its own update (instead of a tool call) and
+                    // notices (instead of a bold line in the answer).
+                    "session": {"compaction": {}, "notices": {}},
                     "_meta": {"terminal-auth": self.terminal_auth, "terminal_output": self.display_terminals, "terminal_output_delta": self.display_terminals},
                 },
                 "clientInfo": {"name": "Forge IDE", "version": env!("CARGO_PKG_VERSION")},

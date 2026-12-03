@@ -34,6 +34,39 @@ pub(crate) fn duration(d: std::time::Duration) -> String {
     }
 }
 
+/// How long a new card takes to fade in.
+pub(super) const FADE_IN: std::time::Duration = std::time::Duration::from_millis(180);
+
+/// Characters on each side of the shimmer's brightest one.
+const SHIMMER_HALF_WIDTH: f32 = 4.0;
+
+/// How bright each character of `text` is (0 to 1) with the shimmer `delta` (0 to 1) of
+/// the way across: a band that sweeps from before the first character to after the last.
+fn shimmer_levels(text: &str, delta: f32) -> Vec<(std::ops::Range<usize>, f32)> {
+    let count = text.chars().count() as f32;
+    let center = delta * (count + 2.0 * SHIMMER_HALF_WIDTH) - SHIMMER_HALF_WIDTH;
+    text.char_indices()
+        .enumerate()
+        .filter_map(|(n, (at, ch))| {
+            let level = 1.0 - ((n as f32 - center).abs() / SHIMMER_HALF_WIDTH);
+            (level > 0.0).then(|| (at..at + ch.len_utf8(), level))
+        })
+        .collect()
+}
+
+/// `text` in `base` with a brighter band (`shine`) sweeping across it, over and over: it
+/// says the agent is at work when nothing else on screen moves.
+pub(crate) fn shimmer(id: impl Into<gpui::ElementId>, text: SharedString, base: gpui::Hsla, shine: gpui::Hsla) -> AnyElement {
+    use gpui::AnimationExt as _;
+    let animated = text.clone();
+    gpui::StyledText::new(text)
+        .with_animation(id, gpui::Animation::new(std::time::Duration::from_millis(1800)).repeat(), move |styled, delta| {
+            let highlights = shimmer_levels(&animated, delta).into_iter().map(|(range, level)| (range, gpui::HighlightStyle { color: Some(base.blend(shine.opacity(level))), ..Default::default() }));
+            styled.with_highlights(highlights)
+        })
+        .into_any_element()
+}
+
 pub(crate) fn spinner(id: impl Into<gpui::ElementId>, size: IconSize, color: Color) -> AnyElement {
     Icon::new(IconName::LoadCircle).size(size).color(color).with_keyed_rotate_animation(id, 1).into_any_element()
 }
@@ -59,10 +92,19 @@ pub(super) enum Row {
 /// row, by tool call id. `busy`: the agent is working on the latest turn.
 pub(super) fn rows(entries: &[Entry], busy: bool) -> (Vec<Row>, HashMap<String, usize>) {
     let tool_ids: HashSet<&str> = entries.iter().filter_map(|e| if let Entry::Tool { id, .. } = e { Some(id.as_str()) } else { None }).collect();
+    // A subagent's steps are shown in its own call's card (and so are their questions).
+    let parents: HashMap<&str, &str> = entries
+        .iter()
+        .filter_map(|e| match e {
+            Entry::Tool { id, parent: Some(p), .. } if tool_ids.contains(p.as_str()) => Some((id.as_str(), p.as_str())),
+            _ => None,
+        })
+        .collect();
     let mut permissions = HashMap::new();
     for (ix, entry) in entries.iter().enumerate() {
         if let Entry::Permission { tool_call_id: Some(tid), .. } = entry {
-            permissions.entry(tid.clone()).or_insert(ix);
+            let shown_in = parents.get(tid.as_str()).copied().unwrap_or(tid.as_str());
+            permissions.entry(shown_in.to_string()).or_insert(ix);
         }
     }
     let starts: Vec<usize> = entries.iter().enumerate().filter(|(_, e)| matches!(e, Entry::User(..))).map(|(ix, _)| ix).collect();
@@ -73,6 +115,7 @@ pub(super) fn rows(entries: &[Entry], busy: bool) -> (Vec<Row>, HashMap<String, 
         let mut parts: Vec<Row> = Vec::new();
         for ix in start + 1..end {
             match &entries[ix] {
+                Entry::Tool { id, .. } if parents.contains_key(id.as_str()) => {}
                 Entry::Tool { .. } => parts.push(Row::Tool { ix, first: !matches!(parts.last(), Some(Row::Tool { .. })), last: false }),
                 // Shown in its tool call's row.
                 Entry::Permission { tool_call_id: Some(tid), .. } if tool_ids.contains(tid.as_str()) => {}
@@ -129,6 +172,22 @@ impl ThreadView {
         // Room between turns, so each message and its answer read as one; the agent's part
         // sits a little in from the message.
         let in_agent_part = matches!(row, Row::Tool { .. } | Row::Thought { .. } | Row::Entry(_));
+        // A card that just came fades in (not one scrolled back to later).
+        let entry_ix = match &row {
+            Row::Tool { ix, .. } | Row::Thought { ix, .. } => Some(*ix),
+            Row::Entry(entry) => Some(*entry),
+            _ => None,
+        };
+        let element = match entry_ix.filter(|e| self.appeared.get(e).is_some_and(|at| at.elapsed() < FADE_IN * 2)) {
+            Some(entry) => {
+                use gpui::AnimationExt as _;
+                div()
+                    .child(element)
+                    .with_animation(("row-fade", entry), gpui::Animation::new(FADE_IN).with_easing(gpui::ease_in_out), |el, delta| el.opacity(delta))
+                    .into_any_element()
+            }
+            None => element,
+        };
         h_flex()
             .w_full()
             .justify_center()
@@ -242,13 +301,24 @@ impl ThreadView {
         let thread = self.thread.read(cx);
         let handle = self.thread.downgrade();
         let colors = cx.theme().colors().clone();
-        let Some(Entry::Tool { id, title, kind, status, detail, terminal, diffs, command }) = thread.entries.get(ix) else { return div().into_any_element() };
+        let Some(Entry::Tool { id, title, kind, status, detail, terminal, diffs, command, .. }) = thread.entries.get(ix) else { return div().into_any_element() };
         let permission = self.tool_permissions.get(id).and_then(|&p| match thread.entries.get(p) {
             Some(Entry::Permission { request_id, options, resolved, diffs, .. }) => Some((request_id.clone(), options, resolved.clone(), diffs)),
             _ => None,
         });
         let waiting = permission.as_ref().is_some_and(|(_, _, resolved, _)| resolved.is_none());
         let running = is_running(status);
+        // A subagent's steps (Claude's Agent/Task call): the one running now under the
+        // title while it works, all of them in the body.
+        let steps: Vec<(String, String)> = thread
+            .entries
+            .iter()
+            .filter_map(|e| match e {
+                Entry::Tool { title, status, parent: Some(p), .. } if p == id => Some((title.clone(), status.clone())),
+                _ => None,
+            })
+            .collect();
+        let current_step = running.then(|| steps.iter().rev().find(|(_, s)| is_running(s)).or(steps.last()).map(|(t, _)| t.clone())).flatten();
         let failed = status == "failed";
         let terminal_view = terminal.as_ref().and_then(|t| thread.terminal_view(t));
         let in_follow = follow_terminal.as_deref() == Some(id.as_str());
@@ -256,7 +326,7 @@ impl ThreadView {
             Some((_, _, _, pdiffs)) if diffs.is_empty() => pdiffs.iter().collect(),
             _ => Vec::new(),
         };
-        let has_body = detail.is_some() || terminal_view.is_some() || !diffs.is_empty() || !permission_diffs.is_empty() || permission.is_some();
+        let has_body = detail.is_some() || terminal_view.is_some() || !diffs.is_empty() || !permission_diffs.is_empty() || permission.is_some() || !steps.is_empty();
         let key = format!("tool-{id}");
         // Open by default when it needs you or is worth watching.
         let default_open = waiting || failed || (running && terminal_view.is_some());
@@ -285,18 +355,52 @@ impl ThreadView {
             .child(div().min_w_0().max_w(gpui::relative(0.6)).child(Label::new(title.clone()).size(LabelSize::Small).color(if running || waiting { Color::Default } else { Color::Muted }).truncate()))
             // The command line next to the agent's description of it.
             .child(div().flex_1().min_w_0().when_some(command.clone(), |el, c| el.child(Label::new(c).size(LabelSize::Small).color(Color::Muted).buffer_font(cx).truncate())))
+            .when(!steps.is_empty(), |el| {
+                let n = steps.len();
+                el.child(div().flex_none().child(Label::new(if n == 1 { "1 step".to_string() } else { format!("{n} steps") }).size(LabelSize::Small).color(Color::Muted)))
+            })
             .when(added + removed > 0, |el| {
                 el.child(div().flex_none().child(Label::new(format!("+{added}")).size(LabelSize::Small).color(Color::Created)))
                     .child(div().flex_none().child(Label::new(format!("−{removed}")).size(LabelSize::Small).color(Color::Deleted)))
             })
             .when(in_follow, |el| el.child(div().flex_none().child(Label::new("in the follow pane →").size(LabelSize::Small).color(Color::Muted))))
             .when(has_body, |el| el.on_click(cx.listener(move |this, _, _, cx| this.toggle(&toggle_key, cx))));
+        let progress = current_step.filter(|_| !open).map(|step| {
+            h_flex()
+                .gap_1()
+                .pl(px(36.))
+                .pr_2()
+                .pb_1()
+                .min_w_0()
+                .child(Label::new("↳").size(LabelSize::Small).color(Color::Muted))
+                .child(div().min_w_0().flex_1().child(Label::new(step).size(LabelSize::Small).color(Color::Muted).truncate()))
+        });
+        let step_rows: Vec<AnyElement> = steps
+            .iter()
+            .enumerate()
+            .map(|(n, (title, status))| {
+                let icon = if is_running(status) {
+                    spinner(SharedString::from(format!("step-spinner-{id}-{n}")), IconSize::XSmall, Color::Accent)
+                } else if status == "failed" {
+                    Icon::new(IconName::XCircle).size(IconSize::XSmall).color(Color::Error).into_any_element()
+                } else {
+                    Icon::new(IconName::Check).size(IconSize::XSmall).color(Color::Muted).into_any_element()
+                };
+                h_flex()
+                    .gap_2()
+                    .min_w_0()
+                    .child(div().flex_none().child(icon))
+                    .child(div().min_w_0().flex_1().child(Label::new(title.clone()).size(LabelSize::Small).color(Color::Muted).truncate()))
+                    .into_any_element()
+            })
+            .collect();
         let body = open.then(|| {
             v_flex()
                 .gap_1()
                 .pl(px(36.))
                 .pr_2()
                 .pb_2()
+                .when(!step_rows.is_empty(), |el| el.child(v_flex().gap_0p5().children(step_rows)))
                 .when_some(detail_md.filter(|_| terminal_view.is_none()), |el, md| el.child(chat_markdown(&md, ix, window, cx)))
                 .when_some(terminal_view.filter(|_| !in_follow), |el, view| el.child(div().rounded_sm().overflow_hidden().border_1().border_color(colors.border_variant).child(view)))
                 .children(diffs.iter().chain(permission_diffs.iter().copied()).map(|d| render_diff(thread, &handle, d, cx)))
@@ -311,6 +415,7 @@ impl ThreadView {
             .when(first, |el| el.rounded_t_md().pt_0p5())
             .when(last, |el| el.border_b_1().rounded_b_md().pb_0p5())
             .child(line)
+            .children(progress)
             .children(body)
             .into_any_element()
     }
@@ -336,6 +441,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_shimmer_sweeps_across() {
+        // Before the text, the band hasn't reached it; halfway, the middle is brightest.
+        assert!(shimmer_levels("Thinking", 0.0).is_empty());
+        let middle = shimmer_levels("Thinking", 0.5);
+        let brightest = middle.iter().max_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
+        assert!((3..=4).contains(&brightest.0.start), "{middle:?}");
+        assert!(shimmer_levels("Thinking", 1.0).is_empty());
+        // Ranges are on character boundaries.
+        assert!(shimmer_levels("añadió", 0.5).iter().all(|(r, _)| "añadió".is_char_boundary(r.start) && "añadió".is_char_boundary(r.end)));
+    }
+
+    #[test]
     fn formats_durations() {
         assert_eq!(duration(std::time::Duration::from_secs(9)), "9s");
         assert_eq!(duration(std::time::Duration::from_secs(65)), "1m 05s");
@@ -343,11 +460,24 @@ mod tests {
     }
 
     fn tool(id: &str) -> Entry {
-        Entry::Tool { id: id.into(), title: id.into(), kind: "read".into(), status: "completed".into(), detail: None, terminal: None, diffs: vec![], command: None }
+        Entry::Tool { id: id.into(), title: id.into(), kind: "read".into(), status: "completed".into(), detail: None, terminal: None, diffs: vec![], command: None, parent: None }
     }
 
     fn permission(tool: &str) -> Entry {
         Entry::Permission { request_id: format!("r-{tool}"), tool_call_id: Some(tool.into()), title: String::new(), options: vec![], resolved: None, diffs: vec![] }
+    }
+
+    #[test]
+    fn a_subagents_steps_show_in_its_call() {
+        let step = |id: &str| match tool(id) {
+            Entry::Tool { id, title, kind, status, detail, terminal, diffs, command, .. } => Entry::Tool { id, title, kind, status, detail, terminal, diffs, command, parent: Some("task".into()) },
+            other => other,
+        };
+        let entries = vec![Entry::User("hi".into(), vec![]), tool("task"), step("s1"), step("s2"), permission("s2"), tool("after")];
+        let (rows, permissions) = rows(&entries, false);
+        assert_eq!(rows, vec![Row::User(0), Row::Agent { user: 0, last: true }, Row::Tool { ix: 1, first: true, last: false }, Row::Tool { ix: 5, first: false, last: true }]);
+        // A step's question is asked in the subagent's card.
+        assert_eq!(permissions.get("task"), Some(&4));
     }
 
     #[test]

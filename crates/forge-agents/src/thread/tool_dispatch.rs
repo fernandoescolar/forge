@@ -59,6 +59,8 @@ impl Thread {
 
     /// A call to a tool of Forge's MCP server (see `forge_mcp`).
     pub(crate) fn handle_tool_request(&mut self, request: crate::forge_mcp::ToolRequest, window: &mut Window, cx: &mut Context<Self>) {
+        // Its card goes after what the agent said before calling it.
+        self.flush_typing(window, cx);
         use crate::commit_proposal::Origin;
         use crate::forge_tools::{self as tools, str_arg};
         let crate::forge_mcp::ToolRequest { name, args, reply } = request;

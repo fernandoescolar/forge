@@ -141,7 +141,14 @@ pub fn load() -> Result<AgentsConfig> {
         std::fs::create_dir_all(paths::config_dir())?;
         std::fs::write(&path, DEFAULT_AGENTS)?;
     }
-    let text = std::fs::read_to_string(&path)?;
+    let mut text = std::fs::read_to_string(&path)?;
+    // Old pins are upgraded in the file too, so it says what runs.
+    if let Some(upgraded) = upgrade_pins(&text) {
+        if let Err(error) = std::fs::write(&path, &upgraded) {
+            log::warn!("couldn't update the agents' versions in {}: {error}", path.display());
+        }
+        text = upgraded;
+    }
     let mut config = parse(&text).with_context(|| format!("invalid {}", path.display()))?;
     let agents = &mut config.agents;
     // The mock agent ships with the source tree; offer it in development builds.
@@ -165,7 +172,8 @@ pub fn load() -> Result<AgentsConfig> {
 }
 
 pub fn parse(text: &str) -> Result<AgentsConfig> {
-    let mut config: AgentsConfig = serde_json_lenient::from_str(text)?;
+    let upgraded = upgrade_pins(text);
+    let mut config: AgentsConfig = serde_json_lenient::from_str(upgraded.as_deref().unwrap_or(text))?;
     migrate(&mut config.agents);
     crate::agent_ignore::set_files(config.agent_ignore_files.clone());
     Ok(config)
@@ -177,12 +185,42 @@ const RENAMED_PACKAGES: &[(&str, &str)] = &[
     ("@zed-industries/codex-acp", "@agentclientprotocol/codex-acp"),
 ];
 
+/// Versions of npx agents that Forge pinned in its agents file before. A user's file that
+/// still names one follows Forge to the version it pins now; a version picked by hand (or
+/// none, to follow the latest) is left alone. Add the old pin here when bumping one.
+const SUPERSEDED_PINS: &[(&str, &[&str])] = &[("@agentclientprotocol/claude-agent-acp", &["0.95.0"])];
+
+/// The version Forge pins `package` to now, from the agents file it ships.
+fn current_pin(package: &str) -> Option<&'static str> {
+    let start = DEFAULT_AGENTS.find(&format!("\"{package}@"))? + package.len() + 2;
+    let len = DEFAULT_AGENTS[start..].find('"')?;
+    Some(&DEFAULT_AGENTS[start..start + len])
+}
+
+/// `text` (an agents file) with Forge's superseded pins moved to its current ones, if it
+/// has any. Done on the text, so the user's comments and layout stay as they were.
+fn upgrade_pins(text: &str) -> Option<String> {
+    let mut upgraded = text.to_string();
+    for (package, old_versions) in SUPERSEDED_PINS {
+        let Some(current) = current_pin(package) else { continue };
+        for old in old_versions.iter().filter(|old| **old != current) {
+            let from = format!("\"{package}@{old}\"");
+            if upgraded.contains(&from) {
+                log::info!("agents.json: {package} {old} → {current} (the version this Forge was tested with)");
+                upgraded = upgraded.replace(&from, &format!("\"{package}@{current}\""));
+            }
+        }
+    }
+    (upgraded != text).then_some(upgraded)
+}
+
 fn migrate(agents: &mut [AgentSpec]) {
     for agent in agents {
         for arg in &mut agent.args {
             if let Some((old, new)) = RENAMED_PACKAGES.iter().find(|(old, _)| arg == old || arg.starts_with(&format!("{old}@"))) {
-                log::warn!("agent {}: {old} was renamed to {new}; using the new package (update agents.json)", agent.id);
-                *arg = (*new).to_string();
+                // At the version Forge pins the new package to, when it pins one.
+                *arg = current_pin(new).map_or_else(|| (*new).to_string(), |version| format!("{new}@{version}"));
+                log::warn!("agent {}: {old} was renamed to {new}; using {arg} (update agents.json)", agent.id);
             }
         }
     }
@@ -274,8 +312,31 @@ mod tests {
 
     #[test]
     fn renamed_packages_are_migrated() {
+        // At the version Forge pins the new package to.
         let config = super::parse(r#"{"agents": [{"id": "claude", "command": "npx", "args": ["-y", "@zed-industries/claude-code-acp@0.16.2"]}]}"#).unwrap();
-        assert_eq!(config.agents[0].args, vec!["-y", "@agentclientprotocol/claude-agent-acp"]);
+        let claude = super::current_pin("@agentclientprotocol/claude-agent-acp").unwrap();
+        assert_eq!(config.agents[0].args, vec!["-y".to_string(), format!("@agentclientprotocol/claude-agent-acp@{claude}")]);
+        let config = super::parse(r#"{"agents": [{"id": "codex", "command": "npx", "args": ["-y", "@zed-industries/codex-acp"]}]}"#).unwrap();
+        let codex = super::current_pin("@agentclientprotocol/codex-acp").unwrap();
+        assert_eq!(config.agents[0].args, vec!["-y".to_string(), format!("@agentclientprotocol/codex-acp@{codex}")]);
+    }
+
+    #[test]
+    fn forges_old_pins_follow_its_current_ones() {
+        let current = super::current_pin("@agentclientprotocol/claude-agent-acp").unwrap();
+        let old = "// mine\n{\"agents\": [{\"id\": \"claude\", \"command\": \"npx\", \"args\": [\"-y\", \"@agentclientprotocol/claude-agent-acp@0.95.0\"]}]}";
+        let upgraded = super::upgrade_pins(old).unwrap();
+        assert!(upgraded.starts_with("// mine\n"), "keeps the user's comments");
+        assert_eq!(super::parse(old).unwrap().agents[0].args, vec!["-y".to_string(), format!("@agentclientprotocol/claude-agent-acp@{current}")]);
+        // A version the user picked, or none (the latest), stays.
+        assert_eq!(super::upgrade_pins(r#"{"args": ["@agentclientprotocol/claude-agent-acp@0.90.1"]}"#), None);
+        assert_eq!(super::upgrade_pins(r#"{"args": ["@agentclientprotocol/claude-agent-acp"]}"#), None);
+        // The shipped file is up to date, and no superseded pin is the current one.
+        assert_eq!(super::upgrade_pins(super::DEFAULT_AGENTS), None);
+        for (package, old_versions) in super::SUPERSEDED_PINS {
+            let current = super::current_pin(package).expect("a superseded package is still pinned");
+            assert!(!old_versions.contains(&current), "{package}");
+        }
     }
 
     #[test]

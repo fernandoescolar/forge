@@ -19,6 +19,7 @@ use gpui::{
 };
 use std::rc::Rc;
 use theme::ActiveTheme as _;
+use ui::StyledTypography as _;
 use ui::{
     Button, ButtonCommon as _, ButtonLike, ButtonSize, ButtonStyle, Clickable as _, Color, ContextMenu, Disableable as _, Icon, IconButton, IconName,
     IconSize, Label, LabelCommon as _, LabelSize, PopoverMenu, Toggleable as _, Tooltip, WithScrollbar as _, h_flex, v_flex,
@@ -27,6 +28,9 @@ use workspace::{
     Workspace,
     item::{Item, ItemEvent},
 };
+
+/// How long the agent may say nothing before the working bar says so.
+const QUIET_AFTER: std::time::Duration = std::time::Duration::from_secs(20);
 
 use crate::{
     mentions::{FileMentions, active_context},
@@ -302,6 +306,8 @@ pub struct ThreadView {
     tool_permissions: HashMap<String, usize>,
     /// The entries and status `rows` was worked out from.
     rows_from: (usize, bool),
+    /// When entries that came while the thread was shown appeared (they fade in), by index.
+    appeared: HashMap<usize, std::time::Instant>,
     focus_handle: FocusHandle,
     include_active: bool,
     /// Images pasted or dropped in the composer, sent with the next message.
@@ -425,6 +431,7 @@ impl ThreadView {
             rows: Vec::new(),
             tool_permissions: HashMap::new(),
             rows_from: (0, false),
+            appeared: HashMap::new(),
             focus_handle: cx.focus_handle(),
             include_active: true,
             images: Vec::new(),
@@ -1176,8 +1183,16 @@ impl ThreadView {
         let thread = self.thread.read(cx);
         let (activity, waiting) = thread.activity()?;
         let elapsed = thread.checkpoints.last().map(|c| turns::duration(c.started.elapsed())).unwrap_or_default();
+        // A long silence, said: a model thinking hard from one that is stuck.
+        let quiet = thread.quiet_for();
+        let activity = if !waiting && quiet >= QUIET_AFTER && thread.running_tool().is_none() { format!("{activity} · nothing new for {}", turns::duration(quiet)) } else { activity };
         let colors = cx.theme().colors().clone();
         let status = cx.theme().status().clone();
+        let label = if waiting {
+            Label::new(activity).size(LabelSize::Small).color(Color::Warning).truncate().into_any_element()
+        } else {
+            div().text_ui_sm(cx).text_color(colors.text_muted).overflow_hidden().whitespace_nowrap().text_ellipsis().child(turns::shimmer("working-shimmer", activity.into(), colors.text_muted, colors.text)).into_any_element()
+        };
         Some(centered(
             h_flex()
                 .w_full()
@@ -1190,7 +1205,7 @@ impl ThreadView {
                 .border_color(if waiting { status.warning_border } else { colors.border })
                 .bg(if waiting { status.warning_background } else { colors.surface_background })
                 .child(if waiting { Icon::new(IconName::Warning).size(IconSize::Small).color(Color::Warning).into_any_element() } else { turns::spinner("working-spinner", IconSize::Small, Color::Accent) })
-                .child(div().flex_1().min_w_0().child(Label::new(activity).size(LabelSize::Small).color(if waiting { Color::Warning } else { Color::Default }).truncate()))
+                .child(div().flex_1().min_w_0().child(label))
                 .child(Label::new(elapsed).size(LabelSize::Small).color(Color::Muted))
                 .child(
                     Button::new("working-stop", "Stop")
@@ -1610,6 +1625,12 @@ impl ThreadView {
         let thread = self.thread.read(cx);
         let busy = thread.status() == Status::Busy;
         let (rows, tool_permissions) = turns::rows(&thread.entries, busy);
+        // New entries fade in; a conversation opened or restored doesn't.
+        let now = std::time::Instant::now();
+        self.appeared.retain(|_, at| now.duration_since(*at) < turns::FADE_IN * 4);
+        if self.rows_from.0 > 0 {
+            self.appeared.extend((self.rows_from.0..thread.entries.len()).map(|ix| (ix, now)));
+        }
         self.rows_from = (thread.entries.len(), busy);
         self.tool_permissions = tool_permissions;
         let old = self.list.item_count();
@@ -1824,7 +1845,7 @@ mod tests {
         thread.update(cx, |t, cx| {
             t.entries.push(Entry::User("look around".into(), vec![]));
             for n in 0..2000 {
-                let tool = Entry::Tool { id: format!("t{n}"), title: format!("Read src/file{n}.rs"), kind: "read".into(), status: "completed".into(), detail: Some("fn main() {}".into()), terminal: None, diffs: vec![], command: None };
+                let tool = Entry::Tool { id: format!("t{n}"), title: format!("Read src/file{n}.rs"), kind: "read".into(), status: "completed".into(), detail: Some("fn main() {}".into()), terminal: None, diffs: vec![], command: None, parent: None };
                 t.entries.push(tool);
             }
             t.changed(cx);
@@ -3771,7 +3792,7 @@ mod tests {
         let thread = view.read_with(cx, |v, _| v.thread.clone());
         thread.update(cx, |t, cx| {
             // Failed, so it is open.
-            t.entries.push(Entry::Tool { id: "t1".into(), title: "Run tests".into(), kind: "execute".into(), status: "failed".into(), detail: Some("FAIL needle_test\nexpected 1".into()), terminal: None, diffs: vec![], command: None });
+            t.entries.push(Entry::Tool { id: "t1".into(), title: "Run tests".into(), kind: "execute".into(), status: "failed".into(), detail: Some("FAIL needle_test\nexpected 1".into()), terminal: None, diffs: vec![], command: None, parent: None });
             t.changed(cx);
         });
         cx.run_until_parked();
