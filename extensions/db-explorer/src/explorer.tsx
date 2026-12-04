@@ -8,7 +8,7 @@ import { forge, Button, Input, Scroll, Text, TreeItem, View } from '@forge-ide/a
 import type { MenuItem } from '@forge-ide/api';
 import * as store from './store';
 import type { TreeNode, VisibleRow } from './store';
-import { openConnectionForm, openConsole, openKey, openNewKey, openQuery, openTable, redisKeyIcon } from './tabs';
+import { openConnectionForm, openConsole, openDiagram, openKey, openNewKey, openQuery, openTable, redisKeyIcon } from './tabs';
 import { selectScript } from './dialect';
 
 const ICONS: Record<string, string> = { folder: 'folder', connection: 'server', database: 'database_zap', schema: 'folder', group: 'folder', table: 'table', view: 'eye', collection: 'json', namespace: 'folder', more: 'ellipsis' };
@@ -212,6 +212,7 @@ function menu(node: TreeNode): MenuItem[] {
       return [
         connected ? { id: 'disconnect', label: 'Disconnect', icon: 'close' } : { id: 'connect', label: 'Connect', icon: 'link' },
         ...(mongodb ? [] : redisConn ? [{ id: 'console', label: 'Open Console', icon: 'terminal' }] : [{ id: 'query', label: 'New Query', icon: 'file_code' }]),
+        ...(store.connection(node.connectionId)?.engine === 'sqlite' ? [{ id: 'diagram', label: 'Show Diagram', icon: 'git_branch' }] : []),
         { id: 'refresh', label: 'Refresh', icon: 'rotate_cw' },
         { separator: true },
         { id: 'edit', label: 'Edit Connection…', icon: 'pencil' },
@@ -228,11 +229,16 @@ function menu(node: TreeNode): MenuItem[] {
         { id: 'copy-name', label: 'Copy Name', icon: 'copy' },
         { id: 'copy-select', label: 'Copy SELECT Statement', icon: 'copy' },
       ];
-    default:
+    default: {
+      // A schema, or a database whose tables aren't in schemas (MySQL, MariaDB).
+      const engine = store.connection(node.connectionId)?.engine;
+      const diagram = node.kind === 'schema' || (node.kind === 'database' && engine !== 'postgres' && engine !== 'mssql');
       return [
         { id: 'query', label: 'New Query', icon: 'file_code' },
+        ...(diagram ? [{ id: 'diagram', label: 'Show Diagram', icon: 'git_branch' }] : []),
         { id: 'refresh', label: 'Refresh', icon: 'rotate_cw' },
       ];
+    }
   }
 }
 
@@ -253,6 +259,9 @@ async function act(node: TreeNode, id: string) {
       break;
     case 'query':
       openQuery(node.connectionId, node.database);
+      break;
+    case 'diagram':
+      openDiagram(node.connectionId, node.database, node.kind === 'schema' ? node.schema : null);
       break;
     case 'edit':
       openConnectionForm(config.id);

@@ -36,6 +36,7 @@ use ui::{
     v_flex,
 };
 
+mod completions;
 mod controls;
 mod grid;
 mod style;
@@ -79,6 +80,8 @@ struct InputState {
     sent: Rc<RefCell<VecDeque<String>>>,
     /// The placeholder set last: setting one builds a new editor for it.
     placeholder: String,
+    /// The `completions` list, shared with the editor's completion provider.
+    completions: Rc<RefCell<Vec<completions::Item>>>,
     _subscription: Subscription,
 }
 

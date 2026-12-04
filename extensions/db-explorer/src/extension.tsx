@@ -10,11 +10,13 @@ import type { ExtensionContext } from '@forge-ide/api';
 import { sql } from './client';
 import { Explorer } from './explorer';
 import * as store from './store';
-import { openConnectionForm, openQuery } from './tabs';
+import { openConnectionForm, openEfConnections, openQuery } from './tabs';
+import * as history from './history';
 import { registerAgentTools } from './agentTools';
 
 export async function activate(ctx: ExtensionContext) {
   await store.init(ctx);
+  history.init(ctx);
   store.onNeedPassword((id) => openConnectionForm(id, 'Type the password to connect (it is not saved).'));
 
   // Agents can see the connections and their schema, and run queries the user approves.
@@ -22,6 +24,7 @@ export async function activate(ctx: ExtensionContext) {
   ctx.subscriptions.push(
     forge.panels.register({ id: 'db-explorer', title: 'Databases', icon: 'database_zap', layout: 'fill', render: () => <Explorer /> }),
     forge.commands.register('db-explorer.addConnection', 'Add Connection', () => openConnectionForm(null)),
+    forge.commands.register('db-explorer.addFromAppSettings', 'Add Connection from appsettings…', () => openEfConnections()),
     forge.commands.register('db-explorer.newQuery', 'New Query', () => {
       const target = store.currentTarget();
       if (!target) return forge.window.showMessage('Add a connection first.', 'warning');

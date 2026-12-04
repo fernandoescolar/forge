@@ -9,6 +9,7 @@ import { sql } from './client';
 import type { Engine } from './client';
 import * as store from './store';
 import type { ConnectionConfig } from './store';
+import type { Prefill } from './efcore';
 
 type Form = {
   name: string;
@@ -57,8 +58,9 @@ const urlHost = (url: string) => url.replace(/^(mongodb(\+srv)?|rediss?):\/\//, 
 
 type Mode = 'host' | 'url' | 'sentinel';
 
-export function ConnectionForm({ id, message, folderId, onDone }: { id: string | null; message?: string; folderId?: string | null; onDone: () => void }) {
-  const [form, setForm] = useState<Form>(blank);
+export function ConnectionForm({ id, message, folderId, prefill, onDone }: { id: string | null; message?: string; folderId?: string | null; prefill?: Prefill; onDone: () => void }) {
+  // A new connection may start filled in (from a project's connection string).
+  const [form, setForm] = useState<Form>(() => ({ ...blank, ...Object.fromEntries(Object.entries(prefill ?? {}).filter(([, v]) => v !== undefined)) }));
   const [status, setStatus] = useState<{ kind: 'idle' | 'busy' | 'ok' | 'error'; text?: string }>(message ? { kind: 'error', text: message } : { kind: 'idle' });
 
   useEffect(() => {

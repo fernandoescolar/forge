@@ -162,7 +162,7 @@ Components are React elements that Forge draws natively, with the active theme's
 | `Scroll` | A `View` that scrolls its content |
 | `Text` | Text; `selectable` |
 | `Button` | `label`, `icon`, `variant` (`filled`, `subtle`, `ghost`), `disabled`, `selected`, `tooltip`, `onClick` |
-| `Input` | `value`, `placeholder`, `onChange`, `onSubmit` (Enter, or ⌘Enter when `multiline`), `multiline`, `password`, `autoFocus`, `language` (highlights the text as that language, by Forge's name for it: `"JSON"`, `"YAML"`…) |
+| `Input` | `value`, `placeholder`, `onChange`, `onSubmit` (Enter, or ⌘Enter when `multiline`), `multiline`, `password`, `autoFocus`, `language` (highlights the text as that language, by Forge's name for it: `"JSON"`, `"YAML"`…), `completions` (words offered as they are typed: strings or `{ label, kind, detail }`; you keep the list current) |
 | `Checkbox` | `checked`, `label`, `onChange` |
 | `Select` | A drop-down: `value`, `options` (`{ value, label }`), `placeholder`, `disabled`, `onChange` |
 | `Icon` | `name`: one of Zed's icon names, such as `sparkle`, `file_tree`, `database_zap` |
@@ -273,6 +273,8 @@ During development, `FORGE_EXTENSIONS_PANEL=<panel id>` opens the Extensions pan
 ```ts
 const roots = await forge.workspace.roots();               // the project's folders
 const text = await forge.workspace.readFile('src/main.rs'); // with unsaved changes, when it's open
+await forge.workspace.writeFile('out/report.csv', csv);       // creates out/ when needed
+const projects = await forge.workspace.findFiles('*.csproj'); // by file name, gitignored files left out
 await forge.workspace.openFile('src/main.rs', 41);          // zero-based line
 await forge.workspace.openText(json, { title: 'Result', language: 'JSON', id: 'me.result' }); // read-only tab; same id reuses it
 const active = await forge.workspace.activeFile();          // path or null
@@ -464,7 +466,7 @@ Extensions run with the user's rights: they can read files and run programs. Say
 | `forge.panels` | `register({ id, title, icon, position, layout, render })` |
 | `forge.tabs` | `open({ id, title, icon, render, onClose })` → `{ setTitle, update, close }` |
 | `forge.commands` | `register(id, title, handler)` |
-| `forge.workspace` | `roots`, `readFile`, `openFile`, `openText`, `activeFile`, `onDidChangeActiveFile`, `onDidSaveFile` |
+| `forge.workspace` | `roots`, `findFiles`, `readFile`, `writeFile`, `openFile`, `openText`, `activeFile`, `onDidChangeActiveFile`, `onDidSaveFile` |
 | `forge.editor` | `active`, `getText`, `edit`, `replaceSelections`, `select`, `setDecorations`, `onDidChangeSelection` |
 | `forge.process` | `exec`, `spawn`, `sidecar` |
 | `forge.terminal` | `run` |

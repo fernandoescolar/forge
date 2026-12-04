@@ -101,6 +101,14 @@ struct ConnRef {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct SchemaParams {
+    connection_id: String,
+    database: Option<String>,
+    schema: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct DescribeParams {
     connection_id: String,
     database: Option<String>,
@@ -435,6 +443,11 @@ impl Server {
                 let p: DescribeParams = parse(params)?;
                 let e = self.engine(&p.connection_id).await?;
                 to_json(e.describe(nonempty(p.database.as_deref()), nonempty(p.schema.as_deref()), &p.table).await?)
+            }
+            "foreignKeys" => {
+                let p: SchemaParams = parse(params)?;
+                let e = self.engine(&p.connection_id).await?;
+                to_json(crate::engines::foreign_keys(e.as_ref(), nonempty(p.database.as_deref()), nonempty(p.schema.as_deref())).await?)
             }
             "query" => {
                 let p: QueryParams = parse(params)?;

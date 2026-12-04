@@ -623,3 +623,32 @@ mod tests {
         assert_ne!(decoration_key("a"), decoration_key("b"));
     }
 }
+
+/// Whether a file name matches a pattern with `*` (any run of characters) and `?` (one),
+/// ignoring case: `appsettings*.json`, `*.csproj`.
+pub fn name_matches(pattern: &str, name: &str) -> bool {
+    fn matches(pattern: &[char], name: &[char]) -> bool {
+        match (pattern.first(), name.first()) {
+            (None, None) => true,
+            (Some('*'), _) => matches(&pattern[1..], name) || (!name.is_empty() && matches(pattern, &name[1..])),
+            (Some('?'), Some(_)) => matches(&pattern[1..], &name[1..]),
+            (Some(p), Some(n)) if p.to_lowercase().eq(n.to_lowercase()) => matches(&pattern[1..], &name[1..]),
+            _ => false,
+        }
+    }
+    let pattern: Vec<char> = pattern.chars().collect();
+    let name: Vec<char> = name.chars().collect();
+    matches(&pattern, &name)
+}
+
+#[cfg(test)]
+mod name_tests {
+    #[test]
+    fn file_name_patterns() {
+        assert!(super::name_matches("appsettings*.json", "appsettings.Development.json"));
+        assert!(super::name_matches("appsettings*.json", "AppSettings.json"));
+        assert!(super::name_matches("*.csproj", "Api.csproj"));
+        assert!(!super::name_matches("*.csproj", "Api.csproj.user"));
+        assert!(super::name_matches("file?.txt", "file1.txt"));
+    }
+}

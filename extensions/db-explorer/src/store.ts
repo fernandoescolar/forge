@@ -6,6 +6,7 @@ import { forge } from '@forge-ide/api';
 import type { ExtensionContext } from '@forge-ide/api';
 import { mongo, onSidecarExit, redis, sql } from './client';
 import type { ConnectParams, DbObject, Engine, RedisKey } from './client';
+import * as history from './history';
 
 export type ConnectionConfig = {
   id: string;
@@ -169,6 +170,7 @@ export async function deleteConnection(id: string) {
   state.connections = state.connections.filter((c) => c.id !== id);
   await ctx.secrets.delete(`password:${id}`);
   await ctx.secrets.delete(`sentinel:${id}`);
+  await history.forget(id);
   state.passwords.delete(id);
   await save();
   changed();

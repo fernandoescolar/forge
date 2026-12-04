@@ -106,6 +106,77 @@ pub trait Engine: Send + Sync {
     async fn close(&self);
 }
 
+/// One column of a foreign key: `table.column` refers to `refTable.refColumn`.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ForeignKey {
+    pub name: String,
+    pub table: String,
+    pub column: String,
+    pub ref_table: String,
+    pub ref_column: String,
+}
+
+/// The foreign keys of the tables in `schema` (or the database's default one), one entry
+/// per column, read from each engine's catalog with a query.
+pub async fn foreign_keys(e: &dyn Engine, database: Option<&str>, schema: Option<&str>) -> Result<Vec<ForeignKey>> {
+    let literal = |text: &str| format!("'{}'", text.replace('\'', "''"));
+    let sql = match e.dialect() {
+        Dialect::Sqlite => {
+            let schema = e.table_schema(database, schema).unwrap_or("main");
+            format!(
+                "SELECT m.name, p.\"from\", p.\"table\", p.\"to\", 'fk_' || m.name || '_' || p.id \
+                 FROM {}.sqlite_master m JOIN pragma_foreign_key_list(m.name, {}) p WHERE m.type = 'table' ORDER BY m.name, p.id, p.seq",
+                sqlbuild::quote_ident(Dialect::Sqlite, schema),
+                literal(schema)
+            )
+        }
+        Dialect::Postgres => format!(
+            "SELECT cl.relname::text, a.attname::text, rcl.relname::text, ra.attname::text, c.conname::text \
+             FROM pg_constraint c \
+             JOIN pg_class cl ON cl.oid = c.conrelid JOIN pg_namespace n ON n.oid = cl.relnamespace \
+             JOIN pg_class rcl ON rcl.oid = c.confrelid \
+             CROSS JOIN LATERAL unnest(c.conkey, c.confkey) WITH ORDINALITY AS k(attnum, rattnum, ord) \
+             JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.attnum \
+             JOIN pg_attribute ra ON ra.attrelid = c.confrelid AND ra.attnum = k.rattnum \
+             WHERE c.contype = 'f' AND n.nspname = {} ORDER BY 1, 5, k.ord",
+            literal(schema.unwrap_or("public"))
+        ),
+        Dialect::MySql => {
+            let schema = e.table_schema(database, schema).context("choose a database")?;
+            format!(
+                "SELECT TABLE_NAME, COLUMN_NAME, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME, CONSTRAINT_NAME \
+                 FROM information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA = {} AND REFERENCED_TABLE_NAME IS NOT NULL \
+                 ORDER BY TABLE_NAME, CONSTRAINT_NAME, ORDINAL_POSITION",
+                literal(schema)
+            )
+        }
+        Dialect::MsSql => format!(
+            "SELECT tp.name, cp.name, tr.name, cr.name, fk.name \
+             FROM sys.foreign_keys fk \
+             JOIN sys.foreign_key_columns fkc ON fkc.constraint_object_id = fk.object_id \
+             JOIN sys.tables tp ON tp.object_id = fkc.parent_object_id \
+             JOIN sys.columns cp ON cp.object_id = fkc.parent_object_id AND cp.column_id = fkc.parent_column_id \
+             JOIN sys.tables tr ON tr.object_id = fkc.referenced_object_id \
+             JOIN sys.columns cr ON cr.object_id = fkc.referenced_object_id AND cr.column_id = fkc.referenced_column_id \
+             WHERE SCHEMA_NAME(tp.schema_id) = {} ORDER BY tp.name, fk.name, fkc.constraint_column_id",
+            literal(schema.unwrap_or("dbo"))
+        ),
+    };
+    let sets = e.query(database, &sql, 100_000).await?;
+    let text = |v: &Value| match v {
+        Value::String(s) => s.clone(),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    };
+    Ok(sets
+        .into_iter()
+        .flat_map(|set| set.rows)
+        .filter(|row| row.len() >= 5)
+        .map(|row| ForeignKey { table: text(&row[0]), column: text(&row[1]), ref_table: text(&row[2]), ref_column: text(&row[3]), name: text(&row[4]) })
+        .collect())
+}
+
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectParams {

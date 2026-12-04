@@ -6,18 +6,42 @@ import { ConsoleView } from './consoleView';
 import { KeyView, NewKeyView } from './keyView';
 import { QueryView } from './queryView';
 import { TableView } from './tableView';
+import { DiagramView } from './diagram';
+import { EfConnectionsView } from './efcore';
+import type { Prefill } from './efcore';
 import * as store from './store';
 import type { TreeNode } from './store';
 
 /** The form to add a connection (`id` null; into the selected folder) or edit one. */
-export function openConnectionForm(id: string | null, message?: string) {
+export function openConnectionForm(id: string | null, message?: string, prefill?: Prefill) {
   const folderId = id ? null : store.selectedFolder();
-  const tabId = `db-explorer.connection:${id ?? 'new'}`;
+  const tabId = `db-explorer.connection:${id ?? (prefill ? `new:${prefill.name ?? ''}` : 'new')}`;
   const tab = forge.tabs.open({
     id: tabId,
-    title: id ? `Connection: ${store.connection(id)?.name ?? id}` : 'New Connection',
+    title: id ? `Connection: ${store.connection(id)?.name ?? id}` : prefill?.name ? `New Connection: ${prefill.name}` : 'New Connection',
     icon: 'server',
-    render: () => <ConnectionForm id={id} message={message} folderId={folderId} onDone={() => tab.close()} />,
+    render: () => <ConnectionForm id={id} message={message} folderId={folderId} prefill={prefill} onDone={() => tab.close()} />,
+  });
+}
+
+/** The connection strings of the workspace's .NET projects, to add one as a connection. */
+export function openEfConnections() {
+  forge.tabs.open({
+    id: 'db-explorer.ef-connections',
+    title: 'Connection Strings',
+    icon: 'server',
+    render: () => <EfConnectionsView onPick={(found) => openConnectionForm(null, undefined, found.prefill)} />,
+  });
+}
+
+/** The entity-relationship diagram of a database or schema. */
+export function openDiagram(connectionId: string, database: string | null, schema: string | null) {
+  const name = schema ?? database ?? store.connection(connectionId)?.name ?? connectionId;
+  forge.tabs.open({
+    id: `db-explorer.diagram:${connectionId}:${database ?? ''}:${schema ?? ''}`,
+    title: `Diagram · ${name}`,
+    icon: 'git_branch',
+    render: () => <DiagramView connectionId={connectionId} database={database} schema={schema} />,
   });
 }
 

@@ -437,6 +437,17 @@ The **Databases** panel (View › Panels › Databases; an extension that comes 
 - **Redis.** Expand a connection to see its databases (`db0`…, those with keys) and, in each, its keys as a tree split at `:` (`user:1:profile` under *user* › *1*), found with `SCAN` a batch at a time (*Load more keys…*), never `KEYS`. With a database (or anything in it) selected, the filter box at the top shows only the keys matching a pattern (`user:*`, `*:session`). Double-click a key to open it: a string as text (highlighted when it is JSON); a hash, list, set, sorted set or stream as a table, a page at a time, where you edit cells, mark rows to delete and *Save* them all, and add entries below. The key's tab also sets or removes its TTL, renames it and deletes it. Right-click a database for *New Key…* and the *Console*, which runs commands as `redis-cli` does (`HGETALL user:1`, `INFO memory`) on the database you pick; right-click a namespace to delete every key under it. Values that aren't text show their bytes as `\xNN`, and are saved from that form.
 - **Queries.** *New Query* (the file icon, or right-click › New Query) opens a query tab on the selected connection and database. Write SQL and press ⌘Enter or *Run*: each result appears in its own tab, with what the other statements did under *Messages*. *Cancel* stops a long query. *Database Explorer: Open the Active File (or Selection) in a Query* in the command palette starts one from a `.sql` file.
 
+- **Completions.** In a query tab, the database's tables and views, their columns (with their table and type) and SQL keywords complete as you type, and the query is highlighted as SQL. After a `.`, only what follows it is matched.
+- **History.** Every query run on a connection is kept, the last 200, with how many rows it returned and when. *History* in the query tab lists them: click one to load it, or ▶ to run it again. *Clear* forgets them.
+- **Export.** *CSV* and *JSON* in the query tab's toolbar save the result shown to a file, as an RFC 4180 CSV (NULL is an empty field) or an array of objects by column name. *Copy Rows as CSV* in the grid's context menu copies the selected rows.
+- **Diagram.** *Show Diagram*, on a schema or a database (on the connection, for SQLite), draws its entity-relationship diagram.
+  - Each table appears with its columns and types, 🔑 marks primary keys and → foreign keys.
+  - A line goes from each foreign key to the table it refers to. Tables that refer to others are on the left, the tables they point to on the right.
+  - *Save as SVG…* writes it to a file.
+- **Connections from .NET projects.** *Database Explorer: Add Connection from appsettings…* in the command palette lists the `ConnectionStrings` of the workspace's `appsettings*.json` files and of its projects' user secrets, with their passwords hidden.
+  - The database comes from the Entity Framework Core provider the project references (SQL Server, Npgsql, MySQL or Pomelo, SQLite), or else from the connection string's keys.
+  - *Add…* opens the connection form filled in: server and port (`tcp:host,1433` too), database, user, password, SSL and *Trust server certificate*. Nothing is saved until you save the form.
+
 ![The Databases panel with a SQLite and a Redis connection, and a query tab with its results](images/database-explorer.jpg)
 
 Its settings (page size, query row limit, whether to confirm before saving) are in Forge › Settings › Database Explorer.

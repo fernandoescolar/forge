@@ -94,9 +94,22 @@ export type InputProps = Base & {
   autoFocus?: boolean;
   /** Highlights the text as this language (Forge's name for it: "JSON", "SQL", "YAML"…). */
   language?: string;
+  /**
+   * Words to complete as they are typed: the items starting with the word before the cursor
+   * (then those containing it) are offered. After a `.` only what follows it is matched.
+   * Keep the list current yourself (a query editor's tables and columns, say).
+   */
+  completions?: (string | CompletionItem)[];
   onChange?: (value: string) => void;
   /** Enter in a single-line input, ⌘Enter (Ctrl+Enter on Linux and Windows) in a multi-line one. */
   onSubmit?: (value: string) => void;
+};
+export type CompletionItem = {
+  label: string;
+  /** What it is (`table`, `column`, `keyword`…), shown after it. */
+  kind?: string;
+  /** A longer description, shown beside the list. */
+  detail?: string;
 };
 export type CheckboxProps = Base & { checked: boolean; label?: string; onChange?: (checked: boolean) => void };
 export type IconProps = Base & { name: string };
@@ -735,6 +748,13 @@ export function forgeFor(extension: string | null) {
     roots: () => call<string[]>('workspace.roots'),
     /** Reads a file; returns the editor buffer contents if it is open with unsaved changes. */
     readFile: (path: string) => call<string>('workspace.readFile', { path }),
+    /**
+     * Absolute paths of the workspace's files whose name matches `pattern` (`*` and `?`,
+     * ignoring case: `appsettings*.json`, `*.csproj`). Files git ignores are left out.
+     */
+    findFiles: (pattern: string, limit?: number) => call<string[]>('workspace.findFiles', { pattern, limit }),
+    /** Writes `text` to a file (absolute, or relative to the first root), creating its folders. */
+    writeFile: (path: string, text: string) => call<void>('workspace.writeFile', { path, text }),
     openFile: (path: string, line?: number) => call<void>('workspace.openFile', { path, line }),
     /**
      * Shows `text` in a read-only editor tab (with its search, selection and copy), highlighted

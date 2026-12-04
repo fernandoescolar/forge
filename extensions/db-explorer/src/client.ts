@@ -28,6 +28,7 @@ export type ColumnInfo = { name: string; type: string };
 export type ResultSet = { columns: ColumnInfo[]; rows: Cell[][]; truncated: boolean; rowsAffected: number | null };
 export type DbObject = { name: string; schema: string | null; kind: 'table' | 'view' | 'collection' };
 export type ColumnDetail = { name: string; type: string; nullable: boolean; default: string | null; primaryKey: boolean; autoIncrement: boolean };
+export type ForeignKey = { name: string; table: string; column: string; refTable: string; refColumn: string };
 export type TableRef = { connectionId: string; database?: string | null; schema?: string | null; table: string };
 export type Change =
   | { kind: 'update'; key: Record<string, Cell>; values: Record<string, Cell> }
@@ -120,6 +121,8 @@ export const sql = {
   listSchemas: (connectionId: string, database?: string | null) => client.request<string[]>('listSchemas', { connectionId, database }),
   listObjects: (connectionId: string, database?: string | null, schema?: string | null) => client.request<DbObject[]>('listObjects', { connectionId, database, schema }),
   describe: (t: TableRef) => client.request<{ columns: ColumnDetail[]; primaryKey: string[] }>('describe', t),
+  /** One entry per column of each foreign key of the tables in `schema` (or the database's default one). */
+  foreignKeys: (connectionId: string, database?: string | null, schema?: string | null) => client.request<ForeignKey[]>('foreignKeys', { connectionId, database, schema }),
   query: (connectionId: string, text: string, opts: { database?: string | null; maxRows?: number; requestId?: string } = {}) =>
     client.request<{ resultSets: ResultSet[]; elapsedMs: number }>('query', { connectionId, sql: text, ...opts }),
   fetchTable: (t: TableRef & { offset: number; limit: number; orderBy?: { column: string; desc: boolean }[]; where?: string; requestId?: string }) =>

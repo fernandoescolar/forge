@@ -11,13 +11,14 @@ impl Surface {
         self.sync_media(cx);
         let (inputs, grids) = {
             let Some(tree) = self.tree(cx) else { return };
-            let inputs: Vec<(NodeId, String, String, bool, bool, bool, Option<String>)> = collect(tree, |n| is(n, "input"))
+            let inputs: Vec<(NodeId, String, String, bool, bool, bool, Option<String>, Vec<completions::Item>)> = collect(tree, |n| is(n, "input"))
                 .into_iter()
                 .map(|id| {
                     let n = tree.get(id).unwrap();
                     let flag = |k: &str| n.prop(k).and_then(Value::as_bool).unwrap_or(false);
                     let language = n.str_prop("language").filter(|l| !l.is_empty()).map(str::to_string);
-                    (id, n.str_prop("value").unwrap_or_default().to_string(), n.str_prop("placeholder").unwrap_or_default().to_string(), flag("multiline"), flag("password"), flag("autoFocus"), language)
+                    let items = completions::items(n.prop("completions"));
+                    (id, n.str_prop("value").unwrap_or_default().to_string(), n.str_prop("placeholder").unwrap_or_default().to_string(), flag("multiline"), flag("password"), flag("autoFocus"), language, items)
                 })
                 .collect();
             let grids: Vec<(NodeId, Vec<(String, Option<f64>)>)> = collect(tree, |n| is(n, "grid"))
@@ -32,17 +33,19 @@ impl Surface {
         };
 
         self.inputs.retain(|id, _| inputs.iter().any(|(w, ..)| w == id));
-        for (id, value, placeholder, multiline, password, auto_focus, language) in inputs {
+        for (id, value, placeholder, multiline, password, auto_focus, language, items) in inputs {
             if self.inputs.get(&id).is_some_and(|s| s.kind != (multiline, password)) {
                 self.inputs.remove(&id);
             }
             let created = !self.inputs.contains_key(&id);
             if created {
+                let completion_items: Rc<RefCell<Vec<completions::Item>>> = Rc::default();
                 let editor = cx.new(|cx| {
                     let mut editor = if multiline { Editor::auto_height(4, 24, window, cx) } else { Editor::single_line(window, cx) };
                     if password {
                         editor.set_masked(true, cx);
                     }
+                    editor.set_completion_provider(Some(Rc::new(completions::StaticCompletions { items: completion_items.clone() })));
                     editor
                 });
                 let host = self.host.clone();
@@ -70,7 +73,10 @@ impl Surface {
                 });
                 editor.update(cx, |e, cx| e.set_text(value.as_str(), window, cx));
                 sent.borrow_mut().clear();
-                self.inputs.insert(id, InputState { editor, kind: (multiline, password), language: None, value: known, sent, placeholder: String::new(), _subscription: subscription });
+                self.inputs.insert(id, InputState { editor, kind: (multiline, password), language: None, value: known, sent, placeholder: String::new(), completions: completion_items, _subscription: subscription });
+            }
+            if *self.inputs[&id].completions.borrow() != items {
+                *self.inputs[&id].completions.borrow_mut() = items;
             }
             if self.inputs[&id].language != language {
                 self.inputs.get_mut(&id).unwrap().language = language.clone();

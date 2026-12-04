@@ -92,6 +92,27 @@ fn sqlite_specifics() {
     assert_eq!(row[4], "Infinity");
     assert_eq!(row[5], "-9223372036854775808");
 
+    // foreign keys, composite ones too, for the diagram
+    sc.ok(
+        "query",
+        json!({ "connectionId": "s", "sql": "CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT);
+            CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER REFERENCES customers(id), total NUMERIC);
+            CREATE TABLE lines (order_id INTEGER, n INTEGER, PRIMARY KEY (order_id, n), FOREIGN KEY (order_id) REFERENCES orders(id))" }),
+    );
+    let fks = sc.ok("foreignKeys", json!({ "connectionId": "s" }));
+    let found: Vec<(String, String, String, String)> = fks
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|fk| (fk["table"].as_str().unwrap().into(), fk["column"].as_str().unwrap().into(), fk["refTable"].as_str().unwrap().into(), fk["refColumn"].as_str().unwrap().into()))
+        .collect();
+    assert_eq!(
+        found,
+        [("lines".to_string(), "order_id".to_string(), "orders".to_string(), "id".to_string()), ("orders".into(), "customer_id".into(), "customers".into(), "id".into())],
+        "{fks}"
+    );
+    assert_eq!(sc.ok("foreignKeys", json!({ "connectionId": "s", "database": "other" })), json!([]));
+
     // statements without rows report rowsAffected
     let r = sc.ok("query", json!({ "connectionId": "s", "sql": "CREATE TABLE t2 (x); INSERT INTO t2 VALUES (1), (2); SELECT * FROM t2" }));
     let sets = r["resultSets"].as_array().unwrap();

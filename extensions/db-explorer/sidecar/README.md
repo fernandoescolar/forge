@@ -55,6 +55,7 @@ Server error number such as `208`).
 | `listSchemas` | `connectionId, database?` | `["name", ...]` (`[]` for mysql/mariadb/sqlite) |
 | `listObjects` | `connectionId, database?, schema?` | `[{name, schema, kind: "table"\|"view"}]`, sorted by kind, then name |
 | `describe` | `connectionId, database?, schema?, table` | `{columns: [{name, type, nullable, default, primaryKey, autoIncrement}], primaryKey: [...]}` |
+| `foreignKeys` | `connectionId, database?, schema?` | `[{name, table, column, refTable, refColumn}]`, one per column of each foreign key of the tables in the schema (the default one when not given) |
 | `query` | `connectionId, database?, sql, maxRows?` (1000), `requestId?` | `{resultSets: [{columns: [{name,type}], rows, truncated, rowsAffected}], elapsedMs}` |
 | `fetchTable` | `connectionId, database?, schema?, table, offset, limit, orderBy?: [{column, desc}], where?, requestId?` | `{columns, rows, total}` |
 | `applyChanges` | `connectionId, database?, schema?, table, changes: [{kind:"update",key,values} \| {kind:"delete",key} \| {kind:"insert",values}]` | `{applied}` (the number of changes) |

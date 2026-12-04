@@ -569,6 +569,48 @@ impl ExtensionHost {
                 })
                 .detach();
             }
+            "workspace.findFiles" => {
+                let Some(pattern) = str_arg("pattern") else { return self.reply(id, Err(anyhow!("missing pattern"))) };
+                let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(1000) as usize;
+                let Some(workspace) = self.workspace() else { return self.reply(id, Err(anyhow!("no workspace is open"))) };
+                let files = forge_ui::worktree::files(workspace.read(cx).project(), cx);
+                let js = self.js.clone();
+                cx.background_spawn(async move {
+                    let found: Vec<String> = files
+                        .await
+                        .into_iter()
+                        .flat_map(|(_, files)| files)
+                        .filter(|path| path.file_name().and_then(|n| n.to_str()).is_some_and(|name| crate::api::name_matches(&pattern, name)))
+                        .take(limit)
+                        .map(|path| path.to_string_lossy().into_owned())
+                        .collect();
+                    js.send(ToJs::Resolve { call: id, ok: true, json: json!(found).to_string() });
+                })
+                .detach();
+            }
+            "workspace.writeFile" => {
+                let Some(path) = str_arg("path") else { return self.reply(id, Err(anyhow!("missing path"))) };
+                let Some(text) = str_arg("text") else { return self.reply(id, Err(anyhow!("missing text"))) };
+                let path = self.resolve_path(&path, cx);
+                let fs = <dyn fs::Fs>::global(cx);
+                let js = self.js.clone();
+                cx.background_spawn(async move {
+                    let result = async {
+                        if let Some(parent) = path.parent() {
+                            fs.create_dir(parent).await?;
+                        }
+                        fs.atomic_write(path.clone(), text).await
+                    }
+                    .await
+                    .with_context(|| format!("cannot write {}", path.display()));
+                    let (ok, json) = match result {
+                        Ok(()) => (true, String::new()),
+                        Err(e) => (false, json!(format!("{e:#}")).to_string()),
+                    };
+                    js.send(ToJs::Resolve { call: id, ok, json });
+                })
+                .detach();
+            }
             "workspace.openFile" => {
                 let Some(path) = str_arg("path") else { return self.reply(id, Err(anyhow!("missing path"))) };
                 let path = self.resolve_path(&path, cx);
