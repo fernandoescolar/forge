@@ -217,9 +217,14 @@ impl CodeActionProvider for DependencyActions {
                 buffer.update(cx, |buffer, cx| set_version(buffer, ecosystem, &path, at, &version, cx));
             }
             Some("choose") => {
-                if let Some(editor) = self.editor.upgrade() {
-                    choose_version(editor, buffer, ecosystem, path, at, window, cx);
-                }
+                // Code actions are applied inside the editor's update: reading it (for its
+                // workspace) has to wait until that is over.
+                let editor = self.editor.clone();
+                window.defer(cx, move |window, cx| {
+                    if let Some(editor) = editor.upgrade() {
+                        choose_version(editor, buffer, ecosystem, path, at, window, cx);
+                    }
+                });
             }
             Some("all") => update_all(buffer, ecosystem, path, cx),
             _ => {}
