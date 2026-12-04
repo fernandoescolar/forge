@@ -2,6 +2,11 @@
 // forge-ext build [dir]           bundles a Forge extension (TS/TSX) into <dir>/dist/extension.js
 // forge-ext watch [dir]           the same, again on every change
 // forge-ext pack  [dir] [-o out]  builds it and packs it into a .forgeext file (a zip)
+// forge-ext publish [dir] [--dry-run] [--index owner/repo]
+//                                 packs it, uploads the package to a GitHub release of its
+//                                 repository (`repository` in package.json) and opens a pull
+//                                 request adding the version to the extension registry's
+//                                 index.json; --dry-run only prints the index entry
 //
 // React and @forge-ide/api are provided by the host runtime, so they are mapped to its shared
 // modules instead of being bundled: every extension renders through the same React.
@@ -11,18 +16,24 @@
 // (bin/<platform>/<name>, declared in `forge.sidecars`). The rules
 // match crates/forge-extension-host/src/package.rs, which installs and exports packages.
 import { build, context } from 'esbuild';
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, join, relative, resolve, sep } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { githubRepository, mergeEntry } from './registry-index.mjs';
 import { deflateRawSync } from 'node:zlib';
 
 const argv = process.argv.slice(2);
 const cmd = argv[0] ?? 'build';
-const outFlag = argv.indexOf('-o');
-const out = outFlag >= 0 ? argv[outFlag + 1] : null;
-const dir = argv.slice(1).find((a, i, all) => !a.startsWith('-') && all[i - 1] !== '-o') ?? '.';
-if (!['build', 'watch', 'pack'].includes(cmd)) {
-  console.error('usage: forge-ext build|watch|pack [extension-dir] [-o file.forgeext]');
+const flag = (name) => (argv.indexOf(name) >= 0 ? argv[argv.indexOf(name) + 1] : null);
+const out = flag('-o');
+const withValue = new Set(['-o', '--index']);
+const dir = argv.slice(1).find((a, i, all) => !a.startsWith('-') && !withValue.has(all[i])) ?? '.';
+const dryRun = argv.includes('--dry-run');
+if (!['build', 'watch', 'pack', 'publish'].includes(cmd)) {
+  console.error('usage: forge-ext build|watch|pack|publish [extension-dir] [-o file.forgeext] [--dry-run] [--index owner/repo]');
   process.exit(1);
 }
 const root = resolve(dir);
@@ -106,8 +117,99 @@ function pack() {
 
   const name = pkg.name.replace(/^@/, '').replace(/\//g, '-');
   const target = resolve(out ?? join(root, `${name}${pkg.version ? `-${pkg.version}` : ''}.forgeext`));
-  writeFileSync(target, zip(files));
+  const data = zip(files);
+  writeFileSync(target, data);
   console.log(`packed ${files.length} files into ${relative(process.cwd(), target) || target}`);
+  // The platforms the package runs on: those every sidecar is built for.
+  const platformsOf = (sidecar) => files.filter((f) => f.name.startsWith('bin/') && (f.name.endsWith(`/${sidecar}`) || f.name.endsWith(`/${sidecar}.exe`))).map((f) => f.name.split('/')[1]);
+  const platforms = sidecars.length ? platformsOf(sidecars[0]).filter((p) => sidecars.every((s) => platformsOf(s).includes(p))).sort() : null;
+  return { target, data, platforms };
+}
+
+// ------------------------------------------------------------------------------ publishing
+
+/** The extension registry Forge reads by default (FORGE_EXTENSIONS_REPOSITORY for forks). */
+const DEFAULT_INDEX_REPOSITORY = process.env.FORGE_EXTENSIONS_REPOSITORY ?? 'fernandoescolar/forge-extensions';
+
+/** The registry's entry for this version of the extension. */
+function indexEntry({ data, platforms, target }, repo) {
+  const tag = `v${pkg.version}`;
+  const raw = (file) => (repo && existsSync(join(root, file)) ? `https://raw.githubusercontent.com/${repo}/${tag}/${file}` : undefined);
+  const author = typeof pkg.author === 'string' ? pkg.author.replace(/\s*[<(].*$/, '') : pkg.author?.name;
+  const engine = pkg.engines?.forge ?? (codeless ? undefined : `^${apiVersion}`);
+  const pkgEntry = { ...(platforms ? { platforms } : {}), url: `https://github.com/${repo ?? 'OWNER/REPO'}/releases/download/${tag}/${basename(target)}`, sha256: createHash('sha256').update(data).digest('hex'), size: data.length };
+  return JSON.parse(JSON.stringify({
+    id: pkg.name,
+    displayName: pkg.displayName,
+    description: pkg.description,
+    author,
+    repository: repo ? `https://github.com/${repo}` : undefined,
+    icon: raw('icon.png'),
+    readme: raw('README.md'),
+    categories: pkg.forge?.categories ?? pkg.keywords,
+    versions: [{ version: pkg.version, engine, published: new Date().toISOString().slice(0, 10), packages: [pkgEntry] }],
+  }));
+}
+
+function sh(cmd, args, options = {}) {
+  return execFileSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], ...options }).trim();
+}
+
+function publish(packed) {
+  if (!pkg.version) fail('package.json has no version');
+  const repo = githubRepository(pkg.repository);
+  const entry = indexEntry(packed, repo);
+  if (dryRun) {
+    console.log(JSON.stringify(entry, null, 2));
+    return;
+  }
+  if (!repo) fail('package.json needs a GitHub `repository` to publish from: its releases hold the packages');
+  try {
+    sh('gh', ['--version']);
+  } catch {
+    fail(`publishing needs the GitHub CLI (gh). Without it: attach ${packed.target} to a release tagged v${pkg.version} of ${repo}, then open a pull request on ${DEFAULT_INDEX_REPOSITORY} adding this to index.json:\n${JSON.stringify(entry, null, 2)}`);
+  }
+  const tag = `v${pkg.version}`;
+  let released = true;
+  try {
+    sh('gh', ['release', 'view', tag, '-R', repo]);
+  } catch {
+    released = false;
+  }
+  if (released) sh('gh', ['release', 'upload', tag, packed.target, '--clobber', '-R', repo], { stdio: 'inherit' });
+  else sh('gh', ['release', 'create', tag, packed.target, '-R', repo, '--title', `${pkg.displayName ?? pkg.name} ${pkg.version}`, '--notes', `${pkg.displayName ?? pkg.name} ${pkg.version} for Forge.`], { stdio: 'inherit' });
+  console.log(`uploaded ${basename(packed.target)} to ${repo} ${tag}`);
+
+  const index = flag('--index') ?? DEFAULT_INDEX_REPOSITORY;
+  const login = sh('gh', ['api', 'user', '-q', '.login']);
+  const [owner, name] = index.split('/');
+  const work = mkdtempSync(join(tmpdir(), 'forge-ext-publish-'));
+  try {
+    let head = index;
+    if (owner !== login) {
+      sh('gh', ['repo', 'fork', index, '--clone=false'], { stdio: 'inherit' });
+      sh('gh', ['repo', 'sync', `${login}/${name}`, '--source', index], { stdio: 'inherit' });
+      head = `${login}/${name}`;
+    }
+    const checkout = join(work, name);
+    sh('gh', ['repo', 'clone', head, checkout, '--', '--depth=1'], { stdio: 'inherit' });
+    const branch = `publish/${pkg.name.replace(/[^\w.-]/g, '-')}-${pkg.version}`;
+    sh('git', ['-C', checkout, 'checkout', '-b', branch]);
+    const file = join(checkout, 'index.json');
+    const current = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : { version: 1, extensions: [] };
+    writeFileSync(file, JSON.stringify(mergeEntry(current, entry), null, 2) + '\n');
+    sh('git', ['-C', checkout, 'commit', '-am', `${pkg.name} ${pkg.version}`]);
+    sh('git', ['-C', checkout, 'push', '-u', 'origin', branch], { stdio: 'inherit' });
+    const pr = sh('gh', ['pr', 'create', '-R', index, '--head', `${owner === login ? '' : `${login}:`}${branch}`, '--title', `${pkg.name} ${pkg.version}`, '--body', `Adds ${pkg.displayName ?? pkg.name} ${pkg.version} (${repo}).`]);
+    console.log(`opened ${pr}`);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+}
+
+function fail(message) {
+  console.error(message);
+  process.exit(1);
 }
 
 /** A zip archive of `files` (deflated, with unix permissions). */
@@ -192,4 +294,5 @@ if (cmd === 'watch') {
 } else {
   if (!codeless) await build(options);
   if (cmd === 'pack') pack();
+  if (cmd === 'publish') publish(pack());
 }

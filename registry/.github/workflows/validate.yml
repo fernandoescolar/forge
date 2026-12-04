@@ -1,0 +1,31 @@
+name: Validate
+on:
+  pull_request:
+    paths: [index.json]
+  push:
+    branches: [main]
+    paths: [index.json]
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check the index and every new package
+        env:
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          # Logins (comma-separated) that may change any extension's entry.
+          MAINTAINERS: ${{ vars.MAINTAINERS }}
+        run: |
+          if [ "${{ github.event_name }}" = pull_request ]; then
+            git show "origin/${{ github.base_ref }}:index.json" > /tmp/base.json || echo '{"version":1,"extensions":[]}' > /tmp/base.json
+            node scripts/validate.mjs index.json --base /tmp/base.json
+          else
+            node scripts/validate.mjs index.json
+          fi
