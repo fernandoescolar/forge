@@ -22,7 +22,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, w
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { githubRepository, mergeEntry } from './registry-index.mjs';
+import { githubRepository, mergeEntry, releaseTag, repositoryDirectory } from './registry-index.mjs';
 import { deflateRawSync } from 'node:zlib';
 
 const argv = process.argv.slice(2);
@@ -133,8 +133,9 @@ const DEFAULT_INDEX_REPOSITORY = process.env.FORGE_EXTENSIONS_REPOSITORY ?? 'fer
 
 /** The registry's entry for this version of the extension. */
 function indexEntry({ data, platforms, target }, repo) {
-  const tag = `v${pkg.version}`;
-  const raw = (file) => (repo && existsSync(join(root, file)) ? `https://raw.githubusercontent.com/${repo}/${tag}/${file}` : undefined);
+  const tag = releaseTag(pkg);
+  const folder = repositoryDirectory(pkg);
+  const raw = (file) => (repo && existsSync(join(root, file)) ? `https://raw.githubusercontent.com/${repo}/${tag}/${folder ? `${folder}/` : ''}${file}` : undefined);
   const author = typeof pkg.author === 'string' ? pkg.author.replace(/\s*[<(].*$/, '') : pkg.author?.name;
   const engine = pkg.engines?.forge ?? (codeless ? undefined : `^${apiVersion}`);
   const pkgEntry = { ...(platforms ? { platforms } : {}), url: `https://github.com/${repo ?? 'OWNER/REPO'}/releases/download/${tag}/${basename(target)}`, sha256: createHash('sha256').update(data).digest('hex'), size: data.length };
@@ -169,9 +170,12 @@ function publish(packed) {
   try {
     sh('gh', ['--version']);
   } catch {
-    fail(`publishing needs the GitHub CLI (gh). Without it: attach ${packed.target} to a release tagged v${pkg.version} of ${repo}, then open a pull request on ${DEFAULT_INDEX_REPOSITORY} adding this to index.json:\n${JSON.stringify(entry, null, 2)}`);
+    fail(`publishing needs the GitHub CLI (gh). Without it: attach ${packed.target} to a release tagged ${releaseTag(pkg)} of ${repo}, then open a pull request on ${DEFAULT_INDEX_REPOSITORY} adding this to index.json:\n${JSON.stringify(entry, null, 2)}`);
   }
-  const tag = `v${pkg.version}`;
+  const tag = releaseTag(pkg);
+  // An extension in a folder of a bigger repository shares its releases: never mark its
+  // release as the latest one, which is the repository's own (Forge's updater reads it).
+  const shared = repositoryDirectory(pkg) ? ['--latest=false'] : [];
   let released = true;
   try {
     sh('gh', ['release', 'view', tag, '-R', repo]);
@@ -179,7 +183,7 @@ function publish(packed) {
     released = false;
   }
   if (released) sh('gh', ['release', 'upload', tag, packed.target, '--clobber', '-R', repo], { stdio: 'inherit' });
-  else sh('gh', ['release', 'create', tag, packed.target, '-R', repo, '--title', `${pkg.displayName ?? pkg.name} ${pkg.version}`, '--notes', `${pkg.displayName ?? pkg.name} ${pkg.version} for Forge.`], { stdio: 'inherit' });
+  else sh('gh', ['release', 'create', tag, packed.target, '-R', repo, ...shared, '--title', `${pkg.displayName ?? pkg.name} ${pkg.version}`, '--notes', `${pkg.displayName ?? pkg.name} ${pkg.version} for Forge.`], { stdio: 'inherit' });
   console.log(`uploaded ${basename(packed.target)} to ${repo} ${tag}`);
 
   const index = flag('--index') ?? DEFAULT_INDEX_REPOSITORY;

@@ -23,3 +23,11 @@ test('adds a version to the index, keeping the others', () => {
   assert.deepEqual(alpha.versions.map((x) => x.version), ['1.0.0', '1.1.0']);
   assert.equal(alpha.versions[1].engine, '^0.2.0', 'publishing a version again replaces it');
 });
+
+test('extensions in a folder of a bigger repository get tags of their own', async () => {
+  const { releaseTag, repositoryDirectory } = await import('../bin/registry-index.mjs');
+  assert.equal(releaseTag({ name: 'notes', version: '1.0.0', repository: 'https://github.com/ana/notes' }), 'v1.0.0');
+  const inForge = { name: 'db-explorer', version: '0.2.0', repository: { url: 'https://github.com/o/forge', directory: './extensions/db-explorer/' } };
+  assert.equal(repositoryDirectory(inForge), 'extensions/db-explorer');
+  assert.equal(releaseTag(inForge), 'ext-db-explorer-v0.2.0');
+});

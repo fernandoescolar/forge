@@ -485,6 +485,10 @@ impl ExtensionHost {
         anyhow::ensure!(self.is_installed(id), "only extensions in {} can be uninstalled", paths::data_dir().join("extensions").display());
         let extension = self.unload(id, cx).context("not loaded")?;
         std::fs::remove_dir_all(&extension.path).with_context(|| format!("cannot delete {}", extension.path.display()))?;
+        // A copy shipped with Forge (that the installed one replaced) runs again.
+        if let Some(other) = discover_one(&crate::extension_dirs(), id) {
+            self.load(other, cx);
+        }
         Ok(())
     }
 
@@ -975,12 +979,30 @@ fn discover(dirs: &[PathBuf]) -> Vec<Discovered> {
     }
     for path in candidates {
         match read_manifest(&path) {
-            Ok(Some(d)) if !out.iter().any(|o: &Discovered| o.info.id == d.info.id) => out.push(d),
-            Ok(_) => {}
+            Ok(Some(d)) => match out.iter().position(|o: &Discovered| o.info.id == d.info.id) {
+                None => out.push(d),
+                // The same extension in two folders (installed from the registry, and shipped
+                // with Forge): the newer version runs; on a tie, the earlier folder's.
+                Some(i) if newer(&d, &out[i]) => out[i] = d,
+                Some(_) => {}
+            },
+            Ok(None) => {}
             Err(e) => log::warn!("skipping extension at {}: {e:#}", path.display()),
         }
     }
     out
+}
+
+fn newer(a: &Discovered, b: &Discovered) -> bool {
+    match (&a.info.version, &b.info.version) {
+        (Some(a), Some(b)) => crate::registry::compare_versions(a, b) == std::cmp::Ordering::Greater,
+        _ => false,
+    }
+}
+
+/// Extension `id` as found in `dirs`, if any (the copy [`discover`] would load).
+pub(crate) fn discover_one(dirs: &[PathBuf], id: &str) -> Option<Discovered> {
+    discover(dirs).into_iter().find(|d| d.info.id == id)
 }
 
 pub(crate) fn read_manifest(path: &Path) -> Result<Option<Discovered>> {
@@ -1018,6 +1040,27 @@ pub(crate) fn read_manifest(path: &Path) -> Result<Option<Discovered>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An extension in two folders runs from the one with the newer version, whichever
+    /// folder comes first (an update from the registry, then a Forge that ships a newer one).
+    #[test]
+    fn the_newer_copy_of_an_extension_wins() {
+        let tmp = tempfile::tempdir().unwrap();
+        let copy = |folder: &str, version: &str| {
+            let dir = tmp.path().join(folder).join("dup");
+            std::fs::create_dir_all(dir.join("dist")).unwrap();
+            std::fs::write(dir.join("package.json"), format!(r#"{{"name":"dup","version":"{version}","forge":{{}}}}"#)).unwrap();
+            std::fs::write(dir.join("dist/extension.js"), "").unwrap();
+        };
+        copy("installed", "1.2.0");
+        copy("bundled", "1.10.0");
+        copy("older", "1.0.0");
+        let dirs = |names: &[&str]| names.iter().map(|n| tmp.path().join(n)).collect::<Vec<_>>();
+        let found = |names: &[&str]| discover(&dirs(names)).into_iter().map(|d| d.info.version.unwrap()).collect::<Vec<_>>();
+        assert_eq!(found(&["installed", "bundled"]), ["1.10.0"]);
+        assert_eq!(found(&["installed", "older"]), ["1.2.0"]);
+        assert_eq!(discover_one(&dirs(&["older", "installed"]), "dup").unwrap().info.path, tmp.path().join("installed/dup"));
+    }
 
     #[test]
     fn discovers_built_extensions_only() {
