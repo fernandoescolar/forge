@@ -133,7 +133,7 @@ pub fn export(id: &str, cx: &mut App) {
     .detach();
 }
 
-fn show(message: String, cx: &mut App) {
+pub(crate) fn show(message: String, cx: &mut App) {
     let workspace = ExtensionHost::global(cx).and_then(|host| host.read(cx).workspace());
     match workspace {
         Some(workspace) => workspace.update(cx, |ws, cx| ws.show_toast(Toast::new(NotificationId::named("forge-extension-install".into()), message), cx)),

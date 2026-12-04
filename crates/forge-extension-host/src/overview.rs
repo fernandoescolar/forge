@@ -14,7 +14,7 @@ use gpui::{
 use std::sync::Arc;
 use theme::ActiveTheme as _;
 use ui::{
-    Button, ButtonCommon as _, ButtonSize, ButtonStyle, Clickable as _, Color, ContextMenu, Icon, IconButton, IconName, IconSize, Indicator, Label, LabelCommon as _, LabelSize,
+    Button, ButtonCommon as _, ButtonSize, ButtonStyle, Clickable as _, Color, ContextMenu, Disableable as _, Icon, IconButton, IconName, IconSize, Indicator, Label, LabelCommon as _, LabelSize,
     PopoverMenu, Tooltip, h_flex, v_flex,
 };
 use workspace::{
@@ -22,8 +22,17 @@ use workspace::{
     dock::{DockPosition, Panel, PanelEvent, PanelHandle},
 };
 
+/// What the panel lists.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum View {
+    Installed,
+    Browse,
+}
+
 pub struct ExtensionsPanel {
     host: Entity<ExtensionHost>,
+    registry: Entity<crate::browse::RegistryState>,
+    view: View,
     focus_handle: FocusHandle,
     position: DockPosition,
     search: Entity<Editor>,
@@ -40,8 +49,10 @@ impl ExtensionsPanel {
             editor.set_placeholder_text("Search extensions", window, cx);
             editor
         });
+        let registry = crate::browse::RegistryState::global(cx);
         let subscriptions = vec![
             cx.observe(&host, |_, _, cx| cx.notify()),
+            cx.observe(&registry, |_, _, cx| cx.notify()),
             cx.subscribe(&search, |_, _, event: &EditorEvent, cx| {
                 if matches!(event, EditorEvent::Edited { .. }) {
                     cx.notify();
@@ -50,6 +61,8 @@ impl ExtensionsPanel {
         ];
         Self {
             host,
+            registry,
+            view: View::Installed,
             focus_handle: cx.focus_handle(),
             position: forge_ui::dock_position::load(<Self as Panel>::panel_key(), cx).unwrap_or(DockPosition::Right),
             search,
@@ -57,12 +70,90 @@ impl ExtensionsPanel {
         }
     }
 
+    pub fn show_view(&mut self, view: View, cx: &mut Context<Self>) {
+        self.view = view;
+        let registry = &self.registry;
+        if view == View::Browse && !registry.read(cx).loading {
+            registry.update(cx, |r, cx| r.refresh(cx));
+        }
+        cx.notify();
+    }
+
+    fn view_switch(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let tab = |id: &'static str, label: &'static str, view: View, current: View, cx: &mut Context<Self>| {
+            Button::new(id, label)
+                .style(if view == current { ButtonStyle::Filled } else { ButtonStyle::Subtle })
+                .size(ButtonSize::Compact)
+                .on_click(cx.listener(move |this, _, _, cx| this.show_view(view, cx)))
+        };
+        h_flex().gap_0p5().child(tab("forge-ext-view-installed", "Installed", View::Installed, self.view, cx)).child(tab("forge-ext-view-browse", "Browse", View::Browse, self.view, cx))
+    }
+
+    fn render_browse(&self, query: &str, cx: &mut Context<Self>) -> AnyElement {
+        let registry = self.registry.read(cx);
+        let mut list = v_flex().gap_2().p_2();
+        if let Some(offline) = registry.fetched.as_ref().and_then(|f| f.offline.clone()) {
+            list = list.child(Label::new(format!("Showing the last copy of the registry: {offline}")).size(LabelSize::XSmall).color(Color::Warning));
+        }
+        if registry.fetched.is_none() {
+            let message = match (&registry.error, registry.loading) {
+                (_, true) => Label::new("Reading the extension registry…").size(LabelSize::Small).color(Color::Muted),
+                (Some(e), false) => Label::new(format!("Could not read the extension registry ({}): {e}", registry.url)).size(LabelSize::Small).color(Color::Error),
+                (None, false) => Label::new("The extension registry hasn't been read yet.").size(LabelSize::Small).color(Color::Muted),
+            };
+            return list.child(message).into_any_element();
+        }
+        let entries: Vec<crate::registry::Entry> = registry.entries().iter().filter(|e| e.matches(query)).cloned().collect();
+        let total = registry.entries().len();
+        if total == 0 {
+            list = list.child(Label::new("No extensions are published in the registry yet.").size(LabelSize::Small).color(Color::Muted));
+        } else if entries.is_empty() {
+            list = list.child(Label::new("No extension matches.").size(LabelSize::Small).color(Color::Muted));
+        }
+        let colors = cx.theme().colors().clone();
+        for (i, entry) in entries.into_iter().enumerate() {
+            let action = crate::browse::action_button(SharedString::from(format!("forge-ext-browse-action-{i}")), &entry, cx);
+            let mut subtitle = h_flex().gap_1();
+            if let Some(author) = &entry.author {
+                subtitle = subtitle.child(Label::new(author.clone()).size(LabelSize::XSmall).color(Color::Muted));
+            }
+            if !entry.categories.is_empty() {
+                subtitle = subtitle.child(Label::new(entry.categories.join(", ")).size(LabelSize::XSmall).color(Color::Muted));
+            }
+            let mut card = v_flex()
+                .id(("forge-extension-browse-card", i))
+                .gap_1()
+                .p_2()
+                .rounded_md()
+                .border_1()
+                .border_color(colors.border_variant)
+                .bg(colors.surface_background)
+                .cursor_pointer()
+                .hover(|el| el.border_color(colors.border))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .w_full()
+                        .child(Icon::new(IconName::Blocks).color(Color::Muted))
+                        .child(v_flex().flex_1().min_w_0().child(Label::new(entry.name().to_string()).weight(FontWeight::MEDIUM).truncate()).child(subtitle))
+                        .child(action),
+                );
+            if let Some(description) = &entry.description {
+                card = card.child(Label::new(description.clone()).size(LabelSize::Small).color(Color::Muted));
+            }
+            let entry_for_click = entry.clone();
+            list = list.child(card.on_click(move |_, window, cx| crate::browse::open_details(entry_for_click.clone(), window, cx)));
+        }
+        list.into_any_element()
+    }
+
     fn install_menu() -> impl IntoElement {
         PopoverMenu::new("forge-extensions-install")
             .trigger(Button::new("forge-extensions-install-button", "Install").style(ButtonStyle::Filled).size(ButtonSize::Compact).start_icon(Icon::new(IconName::Plus).size(IconSize::XSmall)))
             .menu(|window, cx| {
                 Some(ContextMenu::build(window, cx, |menu, _, _| {
-                    menu.entry("From a Package (.forgeext)…", None, |_, cx| crate::install::install_from_package(cx))
+                    menu.entry("From the Registry…", None, |window, cx| window.dispatch_action(Box::new(crate::browse::InstallFromRegistry), cx))
+                        .entry("From a Package (.forgeext)…", None, |_, cx| crate::install::install_from_package(cx))
                         .entry("From a Folder…", None, |_, cx| crate::install::install_from_folder(cx))
                         .separator()
                         .entry("Reveal Extensions Folder", None, |_, cx| {
@@ -127,6 +218,7 @@ impl ExtensionsPanel {
             .child(status)
             .child(self.actions_menu(index, extension, origin));
 
+        let update = crate::browse::update_for(&extension.id, cx);
         let mut card = v_flex().id(("forge-extension-card", index)).gap_2().p_2().rounded_md().border_1().border_color(colors.border_variant).bg(colors.surface_background).child(header);
         if let Some(description) = &extension.description {
             card = card.child(Label::new(description.clone()).size(LabelSize::Small).color(Color::Muted));
@@ -166,6 +258,19 @@ impl ExtensionsPanel {
                 );
             }
             card = card.child(section("Commands", list));
+        }
+        if let Some(candidate) = update {
+            let name = extension.name.clone();
+            let label = format!("Update to {}", candidate.version.version);
+            card = card.child(
+                h_flex().child(
+                    Button::new(("forge-ext-update", index), label)
+                        .style(ButtonStyle::Filled)
+                        .size(ButtonSize::Compact)
+                        .start_icon(Icon::new(IconName::Download).size(IconSize::XSmall))
+                        .on_click(move |_, window, cx| crate::browse::install(name.clone(), candidate.clone(), window, cx)),
+                ),
+            );
         }
         if let Some(reason) = host.inactive_reason(&extension.id) {
             card = card.child(Label::new(reason.label()).size(LabelSize::XSmall).color(Color::Warning));
@@ -247,9 +352,32 @@ impl Render for ExtensionsPanel {
             .child(forge_ui::panel_grip("extensions-grip", handle, "Extensions", Some(IconName::Blocks)))
             .child(Label::new("Extensions").weight(FontWeight::BOLD))
             .child(div().flex_1())
+            .when(self.view == View::Browse, |el| {
+                let loading = self.registry.read(cx).loading;
+                el.child(
+                    IconButton::new("forge-ext-browse-refresh", IconName::RotateCw)
+                        .icon_size(IconSize::Small)
+                        .disabled(loading)
+                        .tooltip(Tooltip::text("Read the registry again"))
+                        .on_click(cx.listener(|this, _, _, cx| this.registry.update(cx, |r, cx| r.refresh(cx)))),
+                )
+            })
             .child(Self::install_menu());
+        let switch = div().px_2().pt_2().child(self.view_switch(cx));
 
         let query = self.search.read(cx).text(cx).to_lowercase();
+        if self.view == View::Browse {
+            let browse = self.render_browse(&query, cx);
+            return v_flex()
+                .key_context("ForgeExtensionsPanel")
+                .track_focus(&self.focus_handle)
+                .size_full()
+                .bg(colors.panel_background)
+                .child(header)
+                .child(switch)
+                .child(div().px_2().pt_2().child(div().px_2().py_1().border_1().border_color(colors.border).rounded_md().bg(colors.editor_background).child(self.search.clone())))
+                .child(div().id("forge-extensions-browse").flex_1().overflow_y_scroll().child(browse));
+        }
         let host = self.host.read(cx);
         let mut extensions: Vec<LoadedExtension> = host
             .extensions
@@ -285,6 +413,7 @@ impl Render for ExtensionsPanel {
             .size_full()
             .bg(colors.panel_background)
             .child(header)
+            .child(switch)
             .when(total > 0, |el| {
                 el.child(div().px_2().pt_2().child(div().px_2().py_1().border_1().border_color(colors.border).rounded_md().bg(colors.editor_background).child(self.search.clone())))
             })
@@ -393,5 +522,36 @@ mod tests {
         cx.update(|window, cx| search.update(cx, |e, cx| e.set_text("brok", window, cx)));
         cx.update(|window, _| window.refresh());
         cx.run_until_parked();
+
+        // Browse lists the registry: what can be installed, what has an update, what can't run.
+        use crate::browse::{EntryState, RegistryState, entry_state, update_for};
+        let index = crate::registry::parse_index(&format!(
+            r#"{{"version":1,"extensions":[
+                {{"id":"good","versions":[{{"version":"1.1.0","packages":[{{"url":"https://r/good.forgeext","sha256":"aa"}}]}}]}},
+                {{"id":"fresh","displayName":"Fresh","versions":[{{"version":"0.1.0","engine":"^{}","packages":[{{"url":"https://r/fresh.forgeext","sha256":"bb"}}]}}]}},
+                {{"id":"later","versions":[{{"version":"1.0.0","engine":"^99.0.0","packages":[{{"url":"https://r/later.forgeext","sha256":"cc"}}]}}]}}
+            ]}}"#,
+            crate::compat::API_VERSION
+        ))
+        .unwrap();
+        let registry = cx.update(|_, cx| RegistryState::global(cx));
+        cx.update(|_, cx| registry.update(cx, |r, _| {
+            r.loading = true; // nothing is fetched in this test
+            r.fetched = Some(crate::registry::Fetched { index: std::sync::Arc::new(index.clone()), offline: None });
+        }));
+        cx.update(|window, cx| {
+            search.update(cx, |e, cx| e.set_text("", window, cx));
+            panel.update(cx, |p, cx| p.show_view(View::Browse, cx));
+            window.refresh();
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let host = host.read(cx);
+            // "good" is a development copy here, so the registry doesn't replace it.
+            assert!(matches!(entry_state(&index.extensions[0], host), EntryState::Present { update: None, origin: Origin::Development, .. }));
+            assert!(matches!(entry_state(&index.extensions[1], host), EntryState::Available(Ok(ref c)) if c.version.version == "0.1.0"));
+            assert!(matches!(entry_state(&index.extensions[2], host), EntryState::Available(Err(ref why)) if why.contains("^99.0.0")));
+            assert_eq!(update_for("good", cx), None);
+        });
     }
 }

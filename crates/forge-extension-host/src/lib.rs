@@ -14,6 +14,7 @@ pub mod tree;
 pub const RUNTIME_JS: &str = include_str!("../../../packages/forge-api/dist/runtime.js");
 
 pub mod api;
+pub mod browse;
 mod chart;
 pub mod commands;
 pub mod compat;
@@ -71,6 +72,7 @@ pub fn init(cx: &mut App) {
     panel::init(cx);
     commands::init(cx);
     install::init(cx);
+    browse::init(cx);
     api::observe_saves(cx);
     if let Err(e) = ExtensionHost::init(extension_dirs(), cx) {
         log::error!("extension host failed to start: {e:#}");
@@ -83,6 +85,7 @@ pub(crate) fn init_for_tests(cx: &mut App) {
     panel::init(cx);
     commands::init(cx);
     install::init(cx);
+    browse::init(cx);
     api::observe_saves(cx);
 }
 
