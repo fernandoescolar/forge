@@ -93,6 +93,11 @@ fn mark(editor: &mut Editor, cx: &mut Context<Editor>) {
 /// The file an editor shows, for editors of a single file.
 fn file_path(editor: &Editor, cx: &App) -> Option<PathBuf> {
     let buffer = editor.buffer().read(cx).as_singleton()?;
-    let file = buffer.read(cx).file()?.as_local()?.abs_path(cx);
-    Some(file.canonicalize().unwrap_or(file))
+    let file = buffer.read(cx).file()?;
+    // A remote project's files are known by their path on its host, as its runs report them.
+    if let Some(local) = file.as_local() {
+        let path = local.abs_path(cx);
+        return Some(path.canonicalize().unwrap_or(path));
+    }
+    forge_ui::abs_path(file, cx)
 }

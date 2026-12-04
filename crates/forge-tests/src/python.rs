@@ -149,7 +149,12 @@ fn selection(scope: &Scope, dir: &str) -> Vec<String> {
     }
 }
 
-pub async fn run(project: &TestProject, scope: &Scope, live: LiveLog, env: &runner::Env) -> Result<RunOutput> {
+/// Whether `file` is a test (or its fixtures) rather than code the tests cover.
+fn is_test_code(file: &Path) -> bool {
+    is_test_file(file) || file.file_name().is_some_and(|name| name == "conftest.py")
+}
+
+pub async fn run(project: &TestProject, scope: &Scope, live: LiveLog, env: &runner::Env, coverage: bool) -> Result<RunOutput> {
     let dir = project.dir();
     let work = tempfile::Builder::new().prefix("forge-tests-").tempdir()?;
     std::fs::write(work.path().join("forge_pytest.py"), PLUGIN)?;
@@ -159,20 +164,30 @@ pub async fn run(project: &TestProject, scope: &Scope, live: LiveLog, env: &runn
         Some(existing) => format!("{}:{existing}", work.path().display()),
         None => work.path().display().to_string(),
     };
-    let mut command = runner::command(&interpreter(dir, None), env);
+    let python = interpreter(dir, None);
+    let mut command = runner::command(&python, env);
     command
         .args(["-m", "pytest", "-p", "forge_pytest", "--color=no", "-q"])
-        .arg(format!("--rootdir={}", dir.display()))
+        .arg(format!("--rootdir={}", dir.display()));
+    if coverage {
+        // pytest-cov's.
+        command.args(["--cov=.", "--cov-report"]).arg(format!("xml:{}", work.path().join("python.cobertura.xml").display()));
+    }
+    command
         .args(selection(scope, &canonical(dir)))
         .env("FORGE_PYTEST_REPORT", &report)
         .env("PYTHONPATH", python_path)
         .env("PYTHONUNBUFFERED", "1")
         .current_dir(dir);
     let output = runner::execute(command, live, None).await.context("failed to start pytest; is Python installed?")?;
+    if coverage && output.log.contains("unrecognized arguments: --cov") {
+        return Err(runner::MissingTool { tool: "pytest-cov".into(), install: format!("{python} -m pip install pytest-cov") }.into());
+    }
     let results = std::fs::read_to_string(&report).map(|lines| parse(&lines, &canonical(dir))).unwrap_or_default();
     // Exit code 5: nothing was collected, which is not a failure of the tests.
     let success = output.success || (results.is_empty() && output.log.contains("no tests ran"));
-    Ok(RunOutput { results, log: output.log, success, coverage: None })
+    let coverage = coverage.then(|| runner::read_coverage(work.path(), dir, is_test_code));
+    Ok(RunOutput { results, log: output.log, success, coverage })
 }
 
 /// Per-test results from the plugin's report, whose node ids are relative to `dir`.
@@ -352,11 +367,11 @@ class LegacyCase(unittest.TestCase):
         let Ok(dir) = std::env::var("FORGE_TESTS_PYTHON_DIR") else { return };
         let project = discover(Path::new(&dir)).remove(0);
         let file = project.classes[0].fqn.clone();
-        let all = futures::executor::block_on(run(&project, &Scope::Project, Default::default(), &Default::default())).unwrap();
+        let all = futures::executor::block_on(run(&project, &Scope::Project, Default::default(), &Default::default(), false)).unwrap();
         let outcome = |name: &str| all.results.iter().find(|r| r.method_fqn == format!("{file}::{name}")).map(|r| r.outcome);
         assert_eq!(outcome("test_adds"), Some(Outcome::Passed), "{}", all.log);
         assert_eq!(outcome("test_breaks"), Some(Outcome::Failed));
-        let one = futures::executor::block_on(run(&project, &Scope::Methods(vec![format!("{file}::test_adds")]), Default::default(), &Default::default())).unwrap();
+        let one = futures::executor::block_on(run(&project, &Scope::Methods(vec![format!("{file}::test_adds")]), Default::default(), &Default::default(), false)).unwrap();
         let ran: Vec<_> = one.results.iter().map(|r| r.method_fqn.clone()).collect();
         assert_eq!(ran, [format!("{file}::test_adds")], "{}", one.log);
     }

@@ -10,6 +10,7 @@ pub mod cobertura;
 pub mod coverage_view;
 pub mod discovery;
 mod go;
+pub mod gocover;
 #[cfg(feature = "ui")]
 mod gutter;
 pub mod host;

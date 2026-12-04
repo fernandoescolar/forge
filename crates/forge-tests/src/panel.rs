@@ -215,6 +215,9 @@ pub struct TestPanel {
     log_view: Entity<Editor>,
     log_shown: String,
     error: Option<String>,
+    /// The tool a run with coverage needed and didn't find, and the folder to install it
+    /// from: shown with the error, to install it in a terminal.
+    missing_tool: Option<(runner::MissingTool, PathBuf)>,
     list_scroll: UniformListScrollHandle,
     details_scroll: ScrollHandle,
     /// Where failure lines point (`source_location`), by project and line: details are
@@ -272,6 +275,7 @@ impl TestPanel {
             }),
             log_shown: String::new(),
             error: None,
+            missing_tool: None,
             list_scroll: UniformListScrollHandle::new(),
             details_scroll: ScrollHandle::new(),
             locations: Default::default(),
@@ -521,8 +525,28 @@ impl TestPanel {
 
     /// Runs every test and collects code coverage, shown in the editors' gutters.
     pub fn run_all_with_coverage(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let jobs = (0..self.projects.len()).filter(|&p| self.projects[p].kind == discovery::Kind::Dotnet).map(|p| (p, Scope::Project)).collect();
+        let jobs = (0..self.projects.len()).map(|p| (p, Scope::Project)).collect();
         self.start_with(jobs, true, window, cx);
+    }
+
+    /// Runs the command that installs the tool coverage needed, in a terminal of the
+    /// project's folder the user watches.
+    fn install_missing_tool(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((missing, dir)) = self.missing_tool.take() else { return };
+        let Some(workspace) = self.workspace.upgrade() else { return };
+        let template = task::TaskTemplate {
+            label: format!("Install {}", missing.tool),
+            command: missing.install,
+            cwd: Some(dir.to_string_lossy().into_owned()),
+            use_new_terminal: true,
+            allow_concurrent_runs: false,
+            reveal: task::RevealStrategy::Always,
+            ..task::TaskTemplate::default()
+        };
+        let Some(resolved) = template.resolve_task("forge-tests", &task::TaskContext::default()) else { return };
+        workspace.update(cx, |workspace, cx| workspace.schedule_resolved_task(project::TaskSourceKind::UserInput, resolved, false, window, cx));
+        self.error = None;
+        cx.notify();
     }
 
     /// Forgets the coverage of the last run and takes it off the gutters.
@@ -532,7 +556,7 @@ impl TestPanel {
         cx.notify();
     }
 
-    /// Runs each `(project, scope)` in turn, with coverage when asked (for .NET tests).
+    /// Runs each `(project, scope)` in turn, with coverage when asked.
     fn start_with(&mut self, jobs: Vec<(usize, Scope)>, coverage: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.run.is_some() || jobs.is_empty() {
             return;
@@ -554,6 +578,7 @@ impl TestPanel {
             }
         }
         self.error = None;
+        self.missing_tool = None;
         let live = runner::LiveLog::default();
         let task_live = live.clone();
         let options = runner::RunOptions { build: ActiveBuild::get(cx), coverage, settings: self.settings.clone() };
@@ -562,6 +587,7 @@ impl TestPanel {
             for (project, methods, scope) in jobs {
                 let partial = matches!(scope, Scope::Case { .. });
                 let name = project.name.clone();
+                let dir = project.dir().to_path_buf();
                 this.update(cx, |this, cx| {
                     if let Some(run) = &mut this.run {
                         run.current = Some((name, std::time::Instant::now()));
@@ -601,7 +627,7 @@ impl TestPanel {
                 };
                 let keep_going = this
                     .update(cx, |this, cx| {
-                        let keep_going = this.finish_job(methods, output, partial, &mut log);
+                        let keep_going = this.finish_job(methods, output, partial, &dir, &mut log);
                         this.publish_gutter(cx);
                         cx.notify();
                         keep_going
@@ -646,7 +672,7 @@ impl TestPanel {
 
     /// Records one project's results. Returns whether to run the next project. A run of one
     /// data row (`partial`) replaces that row's results and keeps the method's others.
-    fn finish_job(&mut self, methods: HashSet<String>, output: anyhow::Result<runner::RunOutput>, partial: bool, log: &mut String) -> bool {
+    fn finish_job(&mut self, methods: HashSet<String>, output: anyhow::Result<runner::RunOutput>, partial: bool, dir: &std::path::Path, log: &mut String) -> bool {
         if let Some(run) = &mut self.run {
             run.methods.retain(|m| !methods.contains(m));
         }
@@ -654,6 +680,7 @@ impl TestPanel {
             Ok(output) => output,
             Err(err) => {
                 self.error = Some(format!("{err:#}"));
+                self.missing_tool = runner::missing_tool(&err).map(|missing| (missing, dir.to_path_buf()));
                 return false;
             }
         };
@@ -1285,8 +1312,8 @@ impl Render for TestPanel {
                             .style(ButtonStyle::Subtle)
                             .size(ButtonSize::Compact)
                             .label_size(LabelSize::XSmall)
-                            .disabled(running || !self.projects.iter().any(|p| p.kind == discovery::Kind::Dotnet))
-                            .tooltip(Tooltip::text("Run all .NET tests with code coverage, shown in the editors' gutters"))
+                            .disabled(running || self.projects.is_empty())
+                            .tooltip(Tooltip::text("Run all tests with code coverage, shown in the editors' gutters"))
                             .on_click(cx.listener(|this, _, window, cx| this.run_all_with_coverage(window, cx))),
                     )
                     .child(
@@ -1384,6 +1411,16 @@ impl Render for TestPanel {
                     .bg(colors.editor_background)
                     .child(Icon::new(IconName::Warning).size(IconSize::Small).color(Color::Warning))
                     .child(Label::new(error).size(LabelSize::Small).color(Color::Warning))
+                    .when(self.missing_tool.is_some(), |row| {
+                        row.child(
+                            Button::new("install-coverage-tool", "Install")
+                                .style(ButtonStyle::Filled)
+                                .size(ButtonSize::Compact)
+                                .label_size(LabelSize::Small)
+                                .tooltip(Tooltip::text("Run the install command in a terminal"))
+                                .on_click(cx.listener(|this, _, window, cx| this.install_missing_tool(window, cx))),
+                        )
+                    })
             }))
             .child(body)
             .children(self.render_details(window, cx))
@@ -1570,7 +1607,7 @@ mod tests {
         panel.update(&mut cx, |p, _| {
             let methods = p.methods_in(0, &Scope::Project);
             let mut log = String::new();
-            p.finish_job(methods, Ok(runner::RunOutput { results, log: "build log".into(), success: false, coverage: None }), false, &mut log);
+            p.finish_job(methods, Ok(runner::RunOutput { results, log: "build log".into(), success: false, coverage: None }), false, std::path::Path::new("/demo"), &mut log);
             p.selected = Some(NodeKey::Method("Demo.Tests.MathTests.Doubles".into()));
         });
         panel.read_with(&cx, |p, _| {
@@ -1594,7 +1631,7 @@ mod tests {
         let rerun = crate::trx::parse(include_str!("../fixtures/demo_net10.0.trx"), Some("net10.0")).unwrap().into_iter().filter(|r| r.display_name.contains("x: 2")).collect();
         panel.update(&mut cx, |p, _| {
             let methods = HashSet::from(["Demo.Tests.MathTests.Doubles".to_string()]);
-            p.finish_job(methods, Ok(runner::RunOutput { results: rerun, log: String::new(), success: false, coverage: None }), true, &mut String::new());
+            p.finish_job(methods, Ok(runner::RunOutput { results: rerun, log: String::new(), success: false, coverage: None }), true, std::path::Path::new("/demo"), &mut String::new());
             assert_eq!(p.results_for("Demo.Tests.MathTests.Doubles").len(), 2, "both rows still have a result");
             p.expanded.insert(NodeKey::Method("Demo.Tests.MathTests.Doubles".into()));
             p.selected = Some(NodeKey::Case("Demo.Tests.MathTests.Doubles".into(), "(2, 5)".into()));

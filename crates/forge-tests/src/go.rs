@@ -82,12 +82,23 @@ pub(crate) fn args(scope: &Scope, module: &str) -> Vec<String> {
     }
 }
 
-pub async fn run(project: &TestProject, scope: &Scope, live: LiveLog, env: &runner::Env) -> Result<RunOutput> {
+pub async fn run(project: &TestProject, scope: &Scope, live: LiveLog, env: &runner::Env, coverage: bool) -> Result<RunOutput> {
     let module = module_path(&project.path).context("no module line in go.mod")?;
+    let work = tempfile::Builder::new().prefix("forge-tests-").tempdir()?;
+    let profile = work.path().join("cover.out");
     let mut command = runner::command("go", env);
-    command.args(["test", "-json", "-count=1"]).args(args(scope, &module)).current_dir(project.dir());
+    command.args(["test", "-json", "-count=1"]);
+    if coverage {
+        command.arg(format!("-coverprofile={}", profile.display()));
+    }
+    command.args(args(scope, &module)).current_dir(project.dir());
     let output = runner::execute(command, live, Some(readable)).await.context("failed to start `go test`; is Go installed?")?;
-    Ok(RunOutput { results: parse(&output.stdout), log: output.log, success: output.success, coverage: None })
+    let coverage = coverage.then(|| {
+        let text = std::fs::read_to_string(&profile).unwrap_or_default();
+        // The tests' own files aren't what they cover.
+        runner::canonical_coverage(crate::gocover::parse(&text, &module, project.dir()), |file| file.to_string_lossy().ends_with("_test.go"))
+    });
+    Ok(RunOutput { results: parse(&output.stdout), log: output.log, success: output.success, coverage })
 }
 
 /// The human part of a `go test -json` line.
@@ -212,12 +223,17 @@ mod tests {
         )
         .unwrap();
         let project = discover(root.path()).remove(0);
-        let all = futures::executor::block_on(run(&project, &Scope::Project, Default::default(), &Default::default())).unwrap();
+        let all = futures::executor::block_on(run(&project, &Scope::Project, Default::default(), &Default::default(), false)).unwrap();
         let outcome = |fqn: &str| all.results.iter().find(|r| r.method_fqn == fqn).map(|r| r.outcome);
         assert_eq!(outcome("example.com/calc.TestAdd"), Some(Outcome::Passed), "{}", all.log);
         assert_eq!(outcome("example.com/calc.TestBroken"), Some(Outcome::Failed));
         assert!(all.log.contains("want 5, got 4"), "readable output: {}", all.log);
-        let one = futures::executor::block_on(run(&project, &Scope::Methods(vec!["example.com/calc.TestAdd".into()]), Default::default(), &Default::default())).unwrap();
+        let one = futures::executor::block_on(run(&project, &Scope::Methods(vec!["example.com/calc.TestAdd".into()]), Default::default(), &Default::default(), false)).unwrap();
         assert_eq!(one.results.len(), 1);
+        let covered = futures::executor::block_on(run(&project, &Scope::Project, Default::default(), &Default::default(), true)).unwrap();
+        let coverage = covered.coverage.expect("coverage");
+        let calc = root.path().join("calc.go").canonicalize().unwrap();
+        assert_eq!(coverage.files.keys().collect::<Vec<_>>(), [&calc], "the tests' own file is left out");
+        assert_eq!(coverage.files[&calc][&3].state(), crate::cobertura::LineState::Covered);
     }
 }

@@ -167,10 +167,69 @@ fn selection(scope: &Scope) -> (Vec<String>, Option<String>) {
     }
 }
 
-pub async fn run(project: &TestProject, scope: &Scope, live: LiveLog, env: &runner::Env) -> Result<RunOutput> {
+/// The arguments that make `runner` write a Cobertura report into `dir`. Jest's coverage
+/// comes with it; Vitest's needs `@vitest/coverage-v8` (or `-istanbul`).
+fn coverage_args(runner: NodeRunner, dir: &Path) -> Vec<String> {
+    match runner {
+        NodeRunner::Jest => vec!["--coverage".into(), "--coverageReporters=cobertura".into(), format!("--coverageDirectory={}", dir.display())],
+        NodeRunner::Vitest => vec!["--coverage.enabled=true".into(), "--coverage.reporter=cobertura".into(), format!("--coverage.reportsDirectory={}", dir.display())],
+    }
+}
+
+/// Whether `file` is a test rather than code the tests cover.
+fn is_test_file(file: &Path) -> bool {
+    let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    name.contains(".test.") || name.contains(".spec.") || file.components().any(|c| matches!(c.as_os_str().to_str(), Some("__tests__" | "node_modules")))
+}
+
+/// The package manager of the package in `dir`: its `packageManager` field, else the
+/// nearest lockfile.
+fn package_manager(dir: &Path) -> &'static str {
+    let declared = std::fs::read_to_string(dir.join("package.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|json| json.get("packageManager").and_then(Value::as_str).map(|m| m.split('@').next().unwrap_or_default().to_string()));
+    match declared.as_deref() {
+        Some("pnpm") => return "pnpm",
+        Some("yarn") => return "yarn",
+        Some("bun") => return "bun",
+        Some("npm") => return "npm",
+        _ => {}
+    }
+    for folder in dir.ancestors() {
+        for (lockfile, manager) in [("pnpm-lock.yaml", "pnpm"), ("yarn.lock", "yarn"), ("bun.lock", "bun"), ("bun.lockb", "bun"), ("package-lock.json", "npm")] {
+            if folder.join(lockfile).is_file() {
+                return manager;
+            }
+        }
+    }
+    "npm"
+}
+
+/// The command that adds Vitest's coverage provider to the package in `dir`, at the
+/// version of its Vitest (they must match).
+fn vitest_coverage_install(dir: &Path) -> String {
+    let version = dir
+        .ancestors()
+        .map(|d| d.join("node_modules/vitest/package.json"))
+        .find_map(|file| std::fs::read_to_string(file).ok())
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|json| json.get("version").and_then(Value::as_str).map(str::to_string));
+    let package = match version {
+        Some(version) => format!("@vitest/coverage-v8@{version}"),
+        None => "@vitest/coverage-v8".into(),
+    };
+    match package_manager(dir) {
+        "npm" => format!("npm install --save-dev {package}"),
+        manager => format!("{manager} add -D {package}"),
+    }
+}
+
+pub async fn run(project: &TestProject, scope: &Scope, live: LiveLog, env: &runner::Env, coverage: bool) -> Result<RunOutput> {
     let Kind::Node(runner) = project.kind else { anyhow::bail!("not a Jest or Vitest package") };
     let report = tempfile::Builder::new().prefix("forge-tests-").tempdir()?;
     let report_file = report.path().join("results.json");
+    let coverage_dir = report.path().join("coverage");
     let (files, pattern) = selection(scope);
     let mut command = runner::command("npx", env);
     command.arg("--no-install");
@@ -189,10 +248,17 @@ pub async fn run(project: &TestProject, scope: &Scope, live: LiveLog, env: &runn
     if let Some(pattern) = pattern {
         command.arg("-t").arg(pattern);
     }
+    if coverage {
+        command.args(coverage_args(runner, &coverage_dir));
+    }
     command.env("FORCE_COLOR", "0").env("CI", "1").current_dir(project.dir());
     let output = runner::execute(command, live, None).await.context("failed to start the tests with npx; is Node.js installed?")?;
+    if coverage && runner == NodeRunner::Vitest && output.log.contains("MISSING DEPENDENCY") && output.log.contains("@vitest/coverage-") {
+        return Err(runner::MissingTool { tool: "@vitest/coverage-v8".into(), install: vitest_coverage_install(project.dir()) }.into());
+    }
     let results = std::fs::read_to_string(&report_file).ok().map(|json| parse(&json)).unwrap_or_default();
-    Ok(RunOutput { results, log: output.log, success: output.success, coverage: None })
+    let coverage = coverage.then(|| runner::read_coverage(&coverage_dir, project.dir(), is_test_file));
+    Ok(RunOutput { results, log: output.log, success: output.success, coverage })
 }
 
 /// The test runner's own entry point (`jest/bin/jest.js`, `vitest/vitest.mjs`), from the
@@ -282,6 +348,24 @@ fn strip_ansi(text: &str) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn coverage_for_each_runner() {
+        assert_eq!(coverage_args(NodeRunner::Jest, Path::new("/t")), ["--coverage", "--coverageReporters=cobertura", "--coverageDirectory=/t"]);
+        assert_eq!(coverage_args(NodeRunner::Vitest, Path::new("/t"))[1], "--coverage.reporter=cobertura");
+        assert!(is_test_file(Path::new("/p/src/a.spec.ts")));
+        assert!(is_test_file(Path::new("/p/src/__tests__/a.ts")));
+        assert!(!is_test_file(Path::new("/p/src/a.ts")));
+    }
+
+    #[test]
+    fn installs_vitest_coverage_with_the_package_manager() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("package.json"), r#"{"packageManager": "pnpm@9.1.0"}"#).unwrap();
+        std::fs::create_dir_all(dir.path().join("node_modules/vitest")).unwrap();
+        std::fs::write(dir.path().join("node_modules/vitest/package.json"), r#"{"version": "3.2.4"}"#).unwrap();
+        assert_eq!(vitest_coverage_install(dir.path()), "pnpm add -D @vitest/coverage-v8@3.2.4");
+    }
+
     const SOURCE: &str = r#"import { describe, it, expect } from 'vitest';
 
 describe('math', () => {
@@ -355,11 +439,11 @@ it('stands alone', async () => {});
         let Ok(dir) = std::env::var("FORGE_TESTS_NODE_DIR") else { return };
         let project = discover(Path::new(&dir)).remove(0);
         let file = project.classes[0].fqn.clone();
-        let all = futures::executor::block_on(run(&project, &Scope::Project, Default::default(), &Default::default())).unwrap();
+        let all = futures::executor::block_on(run(&project, &Scope::Project, Default::default(), &Default::default(), false)).unwrap();
         let outcome = |name: &str| all.results.iter().find(|r| r.method_fqn == format!("{file} > {name}")).map(|r| r.outcome);
         assert_eq!(outcome("math > adds"), Some(Outcome::Passed), "{}", all.log);
         assert_eq!(outcome("math > breaks"), Some(Outcome::Failed));
-        let one = futures::executor::block_on(run(&project, &Scope::Methods(vec![format!("{file} > math > adds")]), Default::default(), &Default::default())).unwrap();
+        let one = futures::executor::block_on(run(&project, &Scope::Methods(vec![format!("{file} > math > adds")]), Default::default(), &Default::default(), false)).unwrap();
         let ran: Vec<_> = one.results.iter().filter(|r| r.outcome != Outcome::Skipped).map(|r| r.method_fqn.clone()).collect();
         assert_eq!(ran, [format!("{file} > math > adds")], "{}", one.log);
     }

@@ -50,16 +50,17 @@ pub struct RunOutput {
     /// Everything `dotnet test` printed, for build errors and test output.
     pub log: String,
     pub success: bool,
-    /// What the run covered, when coverage was asked for (.NET).
+    /// What the run covered, when coverage was asked for.
     pub coverage: Option<Coverage>,
 }
 
-/// How to run .NET tests.
+/// How to run tests.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RunOptions {
-    /// The configuration and framework (the title bar's).
+    /// The configuration and framework (the title bar's), for .NET tests.
     pub build: ActiveBuild,
-    /// Collect code coverage.
+    /// Collect code coverage: with the collectors of `dotnet test`, `go test -coverprofile`,
+    /// `cargo llvm-cov`, Jest's and Vitest's `--coverage` and `pytest-cov`.
     pub coverage: bool,
     /// A `.runsettings` file (`dotnet test --settings`).
     pub settings: Option<std::path::PathBuf>,
@@ -91,15 +92,43 @@ fn push_live(live: &LiveLog, text: &str) {
 /// future kills the process.
 /// `env` is the project's shell environment (so tools on the user's `PATH` are found when
 /// Forge was started from the Dock).
-/// `options` apply to .NET tests.
 pub async fn run(project: &TestProject, scope: &Scope, live: LiveLog, env: &Env, options: &RunOptions) -> Result<RunOutput> {
     match &project.kind {
         Kind::Dotnet => run_dotnet(&project.path, scope, live, env, options).await,
-        Kind::Go => crate::go::run(project, scope, live, env).await,
-        Kind::Rust { .. } => crate::rust::run(project, scope, live, env).await,
-        Kind::Node(_) => crate::node::run(project, scope, live, env).await,
-        Kind::Python => crate::python::run(project, scope, live, env).await,
+        Kind::Go => crate::go::run(project, scope, live, env, options.coverage).await,
+        Kind::Rust { .. } => crate::rust::run(project, scope, live, env, options.coverage).await,
+        Kind::Node(_) => crate::node::run(project, scope, live, env, options.coverage).await,
+        Kind::Python => crate::python::run(project, scope, live, env, options.coverage).await,
     }
+}
+
+/// A run with coverage that couldn't collect it, because the tool that does isn't
+/// installed: what is missing, and the command that installs it (run in the project's folder).
+#[derive(Debug)]
+pub struct MissingTool {
+    pub tool: String,
+    pub install: String,
+}
+
+impl std::fmt::Display for MissingTool {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Code coverage needs {}; install it with `{}`", self.tool, self.install)
+    }
+}
+
+impl std::error::Error for MissingTool {}
+
+/// The `MissingTool` an error says, when it is one. Over a remote host's connection errors
+/// come back as text: those are read from their message.
+pub fn missing_tool(error: &anyhow::Error) -> Option<MissingTool> {
+    if let Some(missing) = error.downcast_ref::<MissingTool>() {
+        return Some(MissingTool { tool: missing.tool.clone(), install: missing.install.clone() });
+    }
+    let text = format!("{error:#}");
+    let rest = text.split("Code coverage needs ").nth(1)?;
+    let (tool, rest) = rest.split_once("; install it with `")?;
+    let (install, _) = rest.split_once('`')?;
+    Some(MissingTool { tool: tool.to_string(), install: install.to_string() })
 }
 
 /// How to debug some tests: a task a debug locator turns into a session, or a session
@@ -276,22 +305,27 @@ async fn run_dotnet(project: &Path, scope: &Scope, live: LiveLog, env: &Env, opt
         let xml = std::fs::read_to_string(entry.path())?;
         results.extend(trx::parse(&xml, trx::framework_from_file_name(&name).as_deref())?);
     }
-    let coverage = options.coverage.then(|| read_coverage(results_dir.path(), project));
+    let coverage = options.coverage.then(|| {
+        // The test project's own files aren't what the tests cover.
+        let base = project.parent().unwrap_or(results_dir.path());
+        read_coverage(results_dir.path(), base, |file| is_under(file, base))
+    });
     Ok(RunOutput { results, log: output.log, success: output.success, coverage })
 }
 
 /// The coverage reports under `dir` (each collector writes into a folder of its own),
-/// merged, without the test project's own files.
-fn read_coverage(dir: &Path, project: &Path) -> Coverage {
+/// merged, with relative file names resolved against `base` and without the files `skip`
+/// says (the tests' own).
+pub(crate) fn read_coverage(dir: &Path, base: &Path, skip: impl Fn(&Path) -> bool) -> Coverage {
     let mut coverage = Coverage::default();
-    let base = project.parent().unwrap_or(dir);
     let mut pending = vec![dir.to_path_buf()];
     while let Some(folder) = pending.pop() {
         for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
             let path = entry.path();
+            let name = entry.file_name().to_string_lossy().into_owned();
             if path.is_dir() {
                 pending.push(path);
-            } else if path.to_string_lossy().ends_with(".cobertura.xml") {
+            } else if name.ends_with(".cobertura.xml") || name == "cobertura-coverage.xml" {
                 match std::fs::read_to_string(&path).map_err(anyhow::Error::from).and_then(|xml| crate::cobertura::parse(&xml, base)) {
                     Ok(report) => coverage.merge(report),
                     Err(error) => log::warn!("{}: {error:#}", path.display()),
@@ -299,16 +333,28 @@ fn read_coverage(dir: &Path, project: &Path) -> Coverage {
             }
         }
     }
-    // Editors know files by their real path (`/private/tmp`, not `/tmp`, on macOS).
-    let canonical_base = base.canonicalize().unwrap_or_else(|_| base.to_path_buf());
+    canonical_coverage(coverage, skip)
+}
+
+/// `coverage` with its files by their real path, as editors know them (`/private/tmp`, not
+/// `/tmp`, on macOS), without the files `skip` says.
+pub(crate) fn canonical_coverage(coverage: Coverage, skip: impl Fn(&Path) -> bool) -> Coverage {
     let mut canonical = Coverage::default();
-    for (file, lines) in std::mem::take(&mut coverage.files) {
+    for (file, lines) in coverage.files {
+        if skip(&file) {
+            continue;
+        }
         let file = file.canonicalize().unwrap_or(file);
-        if !file.starts_with(&canonical_base) && !file.starts_with(base) {
+        if !skip(&file) {
             canonical.merge(Coverage { files: [(file, lines)].into_iter().collect() });
         }
     }
     canonical
+}
+
+/// Whether `file` is under `dir`, compared as given and by real path.
+pub(crate) fn is_under(file: &Path, dir: &Path) -> bool {
+    file.starts_with(dir) || dir.canonicalize().is_ok_and(|real| file.starts_with(real))
 }
 
 /// What a test command printed and how it ended.
@@ -441,6 +487,31 @@ mod tests {
         assert_eq!(python.args, ["-m", "pytest", "tests/test_a.py::test_b"]);
         assert_eq!(python.cwd.as_deref(), Some("/nonexistent/py"));
         assert!(debug_task(&project(Kind::Node(crate::discovery::NodeRunner::Jest), "/n/package.json"), &Scope::Project, &default).is_none(), "Node tests get a ready session instead");
+    }
+
+    #[test]
+    fn reads_missing_tools_from_errors() {
+        let error: anyhow::Error = MissingTool { tool: "pytest-cov".into(), install: "python3 -m pip install pytest-cov".into() }.into();
+        let missing = missing_tool(&error).unwrap();
+        assert_eq!((missing.tool.as_str(), missing.install.as_str()), ("pytest-cov", "python3 -m pip install pytest-cov"));
+        // As a remote host sends it back: text.
+        let remote = anyhow::anyhow!("{error}").context("tests.run failed");
+        assert_eq!(missing_tool(&remote).unwrap().install, "python3 -m pip install pytest-cov");
+        assert!(missing_tool(&anyhow::anyhow!("build failed")).is_none());
+    }
+
+    #[test]
+    fn reads_coverage_reports_without_the_tests() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("deep")).unwrap();
+        let report = r#"<coverage><sources><source>/src/app</source></sources><packages><package><classes>
+<class filename="lib.js"><lines><line number="1" hits="1"/></lines></class>
+<class filename="lib.test.js"><lines><line number="1" hits="1"/></lines></class>
+</classes></package></packages></coverage>"#;
+        std::fs::write(dir.path().join("deep/cobertura-coverage.xml"), report).unwrap();
+        std::fs::write(dir.path().join("other.xml"), "<not-coverage/>").unwrap();
+        let coverage = read_coverage(dir.path(), Path::new("/src/app"), |file| file.to_string_lossy().contains(".test."));
+        assert_eq!(coverage.files.keys().collect::<Vec<_>>(), [Path::new("/src/app/lib.js")]);
     }
 
     #[test]

@@ -282,12 +282,33 @@ pub(crate) fn args(package: &str, scope: &Scope) -> Vec<String> {
     args
 }
 
-pub async fn run(project: &TestProject, scope: &Scope, live: LiveLog, env: &runner::Env) -> Result<RunOutput> {
+/// `cargo test` arguments run under `cargo llvm-cov`, writing a Cobertura report to `report`.
+fn coverage_args(args: Vec<String>, report: &Path) -> Vec<String> {
+    let mut coverage = vec!["llvm-cov".to_string(), "test".to_string(), "--cobertura".to_string(), "--output-path".to_string(), report.to_string_lossy().into_owned()];
+    coverage.extend(args.into_iter().skip(1));
+    coverage
+}
+
+/// Whether `file` is one of the package's tests, benches or examples, rather than code
+/// they cover.
+fn is_test_file(file: &Path, dir: &Path) -> bool {
+    ["tests", "benches", "examples"].iter().any(|folder| runner::is_under(file, &dir.join(folder)))
+}
+
+pub async fn run(project: &TestProject, scope: &Scope, live: LiveLog, env: &runner::Env, coverage: bool) -> Result<RunOutput> {
     let Kind::Rust { package } = &project.kind else { anyhow::bail!("not a Cargo package") };
+    let work = tempfile::Builder::new().prefix("forge-tests-").tempdir()?;
+    let report = work.path().join("rust.cobertura.xml");
     let mut command = runner::command("cargo", env);
-    command.args(args(package, scope)).env("CARGO_TERM_COLOR", "never").current_dir(project.dir());
+    let args = args(package, scope);
+    command.args(if coverage { coverage_args(args, &report) } else { args }).env("CARGO_TERM_COLOR", "never").current_dir(project.dir());
     let output = runner::execute(command, live, None).await.context("failed to start `cargo test`; is Rust installed?")?;
-    Ok(RunOutput { results: parse(package, &output.stdout, &output.stderr), log: output.log, success: output.success, coverage: None })
+    if coverage && output.stderr.contains("no such command: `llvm-cov`") {
+        return Err(runner::MissingTool { tool: "cargo-llvm-cov".into(), install: "cargo install cargo-llvm-cov --locked".into() }.into());
+    }
+    let dir = project.dir();
+    let coverage = coverage.then(|| runner::read_coverage(work.path(), dir, |file| is_test_file(file, dir)));
+    Ok(RunOutput { results: parse(package, &output.stdout, &output.stderr), log: output.log, success: output.success, coverage })
 }
 
 static RESULT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^test (\S+) \.\.\. (ok|FAILED|ignored)").unwrap());
@@ -381,6 +402,14 @@ pub fn parse(package: &str, stdout: &str, stderr: &str) -> Vec<CaseResult> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn runs_under_llvm_cov_for_coverage() {
+        let args = coverage_args(args("calc", &Scope::Project), Path::new("/tmp/r.xml"));
+        assert_eq!(args, ["llvm-cov", "test", "--cobertura", "--output-path", "/tmp/r.xml", "-p", "calc", "--no-fail-fast"]);
+        assert!(is_test_file(Path::new("/c/tests/api.rs"), Path::new("/c")));
+        assert!(!is_test_file(Path::new("/c/src/lib.rs"), Path::new("/c")));
+    }
 
     #[test]
     fn a_line_continuation_in_a_string_is_a_row() {
@@ -483,13 +512,23 @@ fn at_root() {}
         std::fs::write(root.path().join("tests/api.rs"), "#[test]\nfn api_adds() { assert_eq!(calc::add(1, 1), 2); }\n").unwrap();
         let project = discover(root.path()).remove(0);
         assert_eq!(project.classes.len(), 2);
-        let all = futures::executor::block_on(run(&project, &Scope::Project, Default::default(), &Default::default())).unwrap();
+        let all = futures::executor::block_on(run(&project, &Scope::Project, Default::default(), &Default::default(), false)).unwrap();
         let outcome = |fqn: &str| all.results.iter().find(|r| r.method_fqn == fqn).map(|r| r.outcome);
         assert_eq!(outcome("calc||tests::adds"), Some(Outcome::Passed), "{}", all.log);
         assert_eq!(outcome("calc||tests::broken"), Some(Outcome::Failed));
         assert_eq!(outcome("calc|api|api_adds"), Some(Outcome::Passed));
         assert!(all.results.iter().find(|r| r.method_fqn == "calc||tests::broken").unwrap().message.as_deref().unwrap_or_default().contains("bad sum"));
-        let one = futures::executor::block_on(run(&project, &Scope::Methods(vec!["calc|api|api_adds".into()]), Default::default(), &Default::default())).unwrap();
+        let one = futures::executor::block_on(run(&project, &Scope::Methods(vec!["calc|api|api_adds".into()]), Default::default(), &Default::default(), false)).unwrap();
         assert_eq!(one.results.iter().map(|r| r.method_fqn.as_str()).collect::<Vec<_>>(), ["calc|api|api_adds"], "{}", one.log);
+        // With coverage: cargo-llvm-cov's report, or what to install when it's missing.
+        match futures::executor::block_on(run(&project, &Scope::Project, Default::default(), &Default::default(), true)) {
+            Ok(covered) => {
+                let coverage = covered.coverage.expect("coverage");
+                let lib = root.path().join("src/lib.rs").canonicalize().unwrap();
+                assert!(coverage.files.contains_key(&lib), "{}", covered.log);
+                assert!(!coverage.files.keys().any(|f| f.ends_with("tests/api.rs")));
+            }
+            Err(error) => assert_eq!(runner::missing_tool(&error).map(|m| m.tool), Some("cargo-llvm-cov".into()), "{error:#}"),
+        }
     }
 }

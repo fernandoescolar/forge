@@ -224,7 +224,16 @@ The **Tests** panel (View › Panels › Tests, or Run › *Run All Tests*) find
 
 **Data-driven tests (.NET).** A test with data rows (xUnit `[InlineData]`, NUnit `[TestCase]`, MSTest `[DataRow]`) unfolds into one row per case, with its arguments, its result and its duration; rows that come from elsewhere (`[MemberData]`, `[TestCaseSource]`) show up after a run. Once a run has named a case, its Run and Debug buttons run that case alone, and its result replaces only its own; double-click goes to its attribute.
 
-**Code coverage (.NET).** *Coverage* in the Tests panel (or Run › *Run All Tests with Coverage*) runs the .NET tests collecting code coverage, with coverlet when a test project references `coverlet.collector` (the test templates do) and otherwise with Microsoft's collector, which comes with `Microsoft.NET.Test.Sdk`: nothing to install. Then a strip in the gutter of every covered file marks the lines that ran (green), the ones that ran without taking all their branches (yellow) and the ones that never ran (red), in the files you open later too; the panel's header shows the share of lines covered. Click it (or Run › *Clear Coverage*) to take the marks off. The test projects' own files are left out.
+**Code coverage.** *Coverage* in the Tests panel (or Run › *Run All Tests with Coverage*) runs every test collecting code coverage. Then a strip in the gutter of every covered file marks the lines that ran (green), the ones that ran without taking all their branches (yellow) and the ones that never ran (red), in the files you open later too; the panel's header shows the share of lines covered. Click it (or Run › *Clear Coverage*) to take the marks off. The tests' own files are left out. Each kind uses its usual tool:
+
+- **.NET**: coverlet when a test project references `coverlet.collector` (the test templates do), otherwise Microsoft's collector, which comes with `Microsoft.NET.Test.Sdk`. Nothing to install.
+- **Go**: `go test -coverprofile`. A line is yellow when some of the blocks on it ran and others didn't (an `if` whose body never ran).
+- **Rust**: [`cargo llvm-cov`](https://github.com/taiki-e/cargo-llvm-cov).
+- **Jest**: its own `--coverage`.
+- **Vitest**: `--coverage`, which needs `@vitest/coverage-v8`.
+- **pytest**: `pytest-cov`.
+
+When the tool is missing, the panel says so and *Install* runs the command that installs it in a terminal: `cargo install cargo-llvm-cov`, `@vitest/coverage-v8` at the version of the project's Vitest with its package manager, or `pip install pytest-cov` in the project's virtual environment.
 
 **Run settings (.NET).** When the workspace has `.runsettings` files, a menu in the Tests panel's header chooses the one `dotnet test` runs with (`--settings`), or none. Forge remembers it for the workspace.
 
