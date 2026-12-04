@@ -28,6 +28,7 @@ menu = { path = "../../vendor/zed/crates/menu" }
 paths = { path = "../../vendor/zed/crates/paths" }
 project = { path = "../../vendor/zed/crates/project" }
 rquickjs = "0.14"
+semver = "1"
 schemars = { version = "1.0", features = ["indexmap2"] }
 serde.workspace = true
 serde_json = { version = "1", features = ["preserve_order", "raw_value"] }

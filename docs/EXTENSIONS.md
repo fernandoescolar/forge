@@ -122,8 +122,13 @@ An extension is a folder whose `package.json` has a `forge` section:
 | `forge.sidecars` | Names of the programs it ships in `bin/<platform>/` (see [Sidecars](#programs-and-sidecars)) |
 | `forge.files` | The files a package includes, if the defaults don't suit (see [Packaging](#packaging-and-sharing)) |
 | `forge.themes`, `forge.iconThemes` | Theme and icon theme files it brings, or folders of them (see [Themes](#themes-and-icon-themes)) |
+| `engines.forge` | The versions of the extension API (`@forge-ide/api`) it works with, as a semver range (see [Compatibility](#compatibility)) |
 
 Forge looks for extensions in `~/Library/Application Support/Forge/extensions` (on Linux, `~/.local/share/forge/extensions`; where installing puts them), in the app bundle or, on Linux, `share/forge/extensions` next to `bin/forge` (the ones that ship with Forge), in the folders listed in `$FORGE_EXTENSIONS_PATH` (colon-separated), and in debug builds in this repository's `extensions/`.
+
+### Compatibility
+
+`engines.forge` says which versions of `@forge-ide/api` your extension works with, as an npm-style range: `"engines": { "forge": "^0.2.0" }` accepts 0.2.x. Forge doesn't run an extension whose range leaves out the API it provides: it shows it as *Incompatible* in the Extensions panel, saying which version it needs, and refuses to install it. Without the field an extension is assumed to work; `forge-ext pack` fills it in the package with `^<the API version it comes with>` when it is missing (extensions that only bring themes don't need it).
 
 ## Activation and the context
 

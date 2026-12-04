@@ -16,6 +16,7 @@ pub const RUNTIME_JS: &str = include_str!("../../../packages/forge-api/dist/runt
 pub mod api;
 mod chart;
 pub mod commands;
+pub mod compat;
 pub mod install;
 pub mod host;
 pub mod layout;

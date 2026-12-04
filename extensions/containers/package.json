@@ -3,6 +3,7 @@
   "displayName": "Containers",
   "version": "0.1.0",
   "private": true,
+  "engines": { "forge": "^0.2.0" },
   "description": "Docker containers and images, grouped by Compose project: start, stop, restart and remove them, follow their logs and open a shell in a terminal. Agents can list them, read their logs and, when you approve, restart them or bring a Compose project up",
   "forge": {
     "entry": "src/extension.tsx",

@@ -12,7 +12,8 @@
 // match crates/forge-extension-host/src/package.rs, which installs and exports packages.
 import { build, context } from 'esbuild';
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { join, relative, resolve, sep } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { deflateRawSync } from 'node:zlib';
 
 const argv = process.argv.slice(2);
@@ -25,6 +26,8 @@ if (!['build', 'watch', 'pack'].includes(cmd)) {
   process.exit(1);
 }
 const root = resolve(dir);
+// The extension API this forge-ext comes with: what `engines.forge` defaults to.
+const apiVersion = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'package.json'), 'utf8')).version;
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
 const entry = join(root, pkg.forge?.entry ?? 'src/extension.tsx');
 const themes = [...(pkg.forge?.themes ?? []), ...(pkg.forge?.iconThemes ?? [])];
@@ -81,6 +84,14 @@ function pack() {
     if (r.split('/').some((c) => c === '..' || c === '')) throw new Error(`\`${r}\` in forge.files must be a path inside the extension`);
     if (existsSync(join(root, r))) walk(join(root, r), r);
   }
+  // Forge checks `engines.forge` (the extension API versions it works with) before
+  // installing; an extension with code that doesn't say gets this API's minor versions.
+  if (!codeless && !pkg.engines?.forge) {
+    const range = `^${apiVersion}`;
+    console.log(`  engines.forge: ${range} (not in package.json: add it to choose another range)`);
+    const manifest = files.find((f) => f.name === 'package.json');
+    manifest.data = Buffer.from(JSON.stringify({ ...pkg, engines: { ...pkg.engines, forge: range } }, null, 2) + '\n');
+  }
   files.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   files.splice(0, files.length, ...files.filter((f, i) => i === 0 || f.name !== files[i - 1].name));
 
@@ -106,7 +117,7 @@ function zip(files) {
   let offset = 0;
   const { time, date } = dosTime(new Date());
   for (const f of files) {
-    const data = readFileSync(f.path);
+    const data = f.data ?? readFileSync(f.path);
     const compressed = deflateRawSync(data, { level: 9 });
     const stored = compressed.length >= data.length;
     const body = stored ? data : compressed;

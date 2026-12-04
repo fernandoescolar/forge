@@ -71,6 +71,27 @@ impl Origin {
     }
 }
 
+/// An extension that was found but doesn't run.
+#[derive(Debug, Clone)]
+pub struct InactiveExtension {
+    pub info: LoadedExtension,
+    pub reason: Inactive,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Inactive {
+    /// It needs another version of the extension API (the message says which).
+    Incompatible(String),
+}
+
+impl Inactive {
+    pub fn label(&self) -> String {
+        match self {
+            Inactive::Incompatible(why) => format!("Incompatible: {why}"),
+        }
+    }
+}
+
 pub enum HostEvent {
     /// Panels, commands or the layout changed (observers are notified too).
     Changed,
@@ -87,6 +108,8 @@ pub struct ExtensionHost {
     pub trees: HashMap<String, Tree>,
     pub commands: Vec<CommandInfo>,
     pub extensions: Vec<LoadedExtension>,
+    /// Extensions found but not running, and why.
+    pub inactive: Vec<InactiveExtension>,
     pub errors: Vec<String>,
     /// The workspace extension calls act on (the most recently focused one).
     pub(crate) workspace: Option<(WeakEntity<Workspace>, AnyWindowHandle)>,
@@ -141,6 +164,7 @@ impl ExtensionHost {
             trees: HashMap::new(),
             commands: vec![],
             extensions: vec![],
+            inactive: vec![],
             errors: vec![],
             workspace: None,
             deferred: vec![],
@@ -193,6 +217,14 @@ impl ExtensionHost {
     /// Registers an extension's settings and themes, then evaluates and activates it (an
     /// extension that only brings themes has no code).
     pub(crate) fn load(&mut self, mut ext: Discovered, cx: &mut Context<Self>) {
+        self.inactive.retain(|i| i.info.id != ext.info.id);
+        if let Err(e) = crate::compat::compatible(ext.engine.as_deref()) {
+            log::warn!("not loading extension {}: {e:#}", ext.info.id);
+            self.inactive.push(InactiveExtension { info: ext.info, reason: Inactive::Incompatible(format!("{e:#}")) });
+            cx.emit(HostEvent::Changed);
+            cx.notify();
+            return;
+        }
         if let Some(schema) = &ext.settings {
             self.register_settings(&ext.info, schema, cx);
         }
@@ -339,6 +371,12 @@ impl ExtensionHost {
 
     /// Stops an extension and undoes what it registered (panels, commands, listeners).
     pub fn unload(&mut self, id: &str, cx: &mut Context<Self>) -> Option<LoadedExtension> {
+        if let Some(index) = self.inactive.iter().position(|i| i.info.id == id) {
+            let inactive = self.inactive.remove(index);
+            cx.emit(HostEvent::Changed);
+            cx.notify();
+            return Some(inactive.info);
+        }
         let index = self.extensions.iter().position(|e| e.id == id)?;
         let extension = self.extensions.remove(index);
         self.js.send(ToJs::Unload { id: id.to_string() });
@@ -362,7 +400,7 @@ impl ExtensionHost {
     }
 
     pub fn origin(&self, id: &str) -> Origin {
-        let Some(extension) = self.extensions.iter().find(|e| e.id == id) else { return Origin::Development };
+        let Some(extension) = self.find(id) else { return Origin::Development };
         let parent = extension.path.parent();
         if parent == Some(paths::data_dir().join("extensions").as_path()) {
             Origin::Installed
@@ -386,7 +424,17 @@ impl ExtensionHost {
     /// Whether `id` was installed into Forge's extensions folder (and can be uninstalled).
     pub fn is_installed(&self, id: &str) -> bool {
         let installed = paths::data_dir().join("extensions");
-        self.extensions.iter().any(|e| e.id == id && e.path.parent() == Some(installed.as_path()))
+        self.find(id).is_some_and(|e| e.path.parent() == Some(installed.as_path()))
+    }
+
+    /// Extension `id`, running or not.
+    pub fn find(&self, id: &str) -> Option<&LoadedExtension> {
+        self.extensions.iter().find(|e| e.id == id).or_else(|| self.inactive.iter().find(|i| i.info.id == id).map(|i| &i.info))
+    }
+
+    /// Why extension `id` isn't running, when it was found but isn't.
+    pub fn inactive_reason(&self, id: &str) -> Option<&Inactive> {
+        self.inactive.iter().find(|i| i.info.id == id).map(|i| &i.reason)
     }
 
     /// Unloads an installed extension and deletes its folder.
@@ -828,6 +876,8 @@ pub(crate) struct Discovered {
     settings: Option<Value>,
     pub(crate) themes: Vec<PathBuf>,
     pub(crate) icon_themes: Vec<PathBuf>,
+    /// Its `engines.forge`: the extension API versions it works with.
+    pub(crate) engine: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -841,6 +891,15 @@ struct Manifest {
     description: Option<String>,
     #[serde(default)]
     forge: Option<ForgeManifest>,
+    #[serde(default)]
+    engines: Option<Engines>,
+}
+
+#[derive(Deserialize, Default)]
+struct Engines {
+    /// The extension API versions it works with (see [`crate::compat`]).
+    #[serde(default)]
+    forge: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -909,6 +968,7 @@ pub(crate) fn read_manifest(path: &Path) -> Result<Option<Discovered>> {
         settings: forge.settings,
         themes,
         icon_themes,
+        engine: manifest.engines.and_then(|e| e.forge),
     }))
 }
 
@@ -938,6 +998,32 @@ mod tests {
         let found = discover(&[dir.path().to_path_buf()]);
         let names: Vec<_> = found.iter().map(|d| (d.info.name.as_str(), d.main.is_some())).collect();
         assert_eq!(names, [("OK", true), ("themes", false)]);
+    }
+
+    /// An extension for another version of the API is found but not run, says why, and can
+    /// still be unloaded; one that declares this version, or nothing, runs.
+    #[gpui::test]
+    async fn incompatible_extensions_are_not_run(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            let store = settings::SettingsStore::test(cx);
+            cx.set_global(store);
+        });
+        let tmp = tempfile::tempdir().unwrap();
+        for (id, engines) in [("future", r#","engines":{"forge":"^99.0.0"}"#.to_string()), ("current", format!(r#","engines":{{"forge":"^{}"}}"#, crate::compat::API_VERSION)), ("plain", String::new())] {
+            let ext = tmp.path().join(id);
+            std::fs::create_dir_all(ext.join("dist")).unwrap();
+            std::fs::write(ext.join("package.json"), format!(r#"{{"name":"{id}","forge":{{}}{engines}}}"#)).unwrap();
+            std::fs::write(ext.join("dist/extension.js"), "var __forgeExtension = {};").unwrap();
+        }
+        let host = cx.update(|cx| ExtensionHost::init(vec![tmp.path().to_path_buf()], cx)).unwrap();
+        host.read_with(cx, |h, _| {
+            assert_eq!(h.extensions.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["current", "plain"]);
+            assert!(matches!(h.inactive_reason("future"), Some(Inactive::Incompatible(why)) if why.contains("^99.0.0")));
+            assert_eq!(h.find("future").map(|e| e.id.as_str()), Some("future"));
+        });
+        assert!(host.update(cx, |h, cx| h.unload("future", cx)).is_some());
+        host.read_with(cx, |h, _| assert!(h.inactive.is_empty()));
     }
 
     /// `process.exec` writes its input while reading the output (a megabyte through `cat`

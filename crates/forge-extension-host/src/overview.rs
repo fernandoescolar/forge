@@ -95,7 +95,14 @@ impl ExtensionsPanel {
         let panels: Vec<_> = host.panels.iter().filter(|p| p.extension.as_deref() == Some(extension.id.as_str())).cloned().collect();
         let commands: Vec<_> = host.commands.iter().filter(|c| c.extension.as_deref() == Some(extension.id.as_str())).cloned().collect();
 
-        let status = if errors.is_empty() {
+        let status = if let Some(reason) = host.inactive_reason(&extension.id) {
+            h_flex()
+                .gap_1()
+                .child(Indicator::dot().color(Color::Warning))
+                .child(Label::new(match reason {
+                    crate::host::Inactive::Incompatible(_) => "Incompatible",
+                }).size(LabelSize::XSmall).color(Color::Warning))
+        } else if errors.is_empty() {
             h_flex().gap_1().child(Indicator::dot().color(Color::Success)).child(Label::new("Running").size(LabelSize::XSmall).color(Color::Muted))
         } else {
             h_flex().gap_1().child(Indicator::dot().color(Color::Error)).child(Label::new("Error").size(LabelSize::XSmall).color(Color::Error))
@@ -159,6 +166,9 @@ impl ExtensionsPanel {
                 );
             }
             card = card.child(section("Commands", list));
+        }
+        if let Some(reason) = host.inactive_reason(&extension.id) {
+            card = card.child(Label::new(reason.label()).size(LabelSize::XSmall).color(Color::Warning));
         }
         for error in errors.iter().rev().take(3) {
             card = card.child(
@@ -244,11 +254,12 @@ impl Render for ExtensionsPanel {
         let mut extensions: Vec<LoadedExtension> = host
             .extensions
             .iter()
+            .chain(host.inactive.iter().map(|i| &i.info))
             .filter(|e| query.is_empty() || e.name.to_lowercase().contains(&query) || e.description.as_deref().is_some_and(|d| d.to_lowercase().contains(&query)))
             .cloned()
             .collect();
         extensions.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
-        let total = host.extensions.len();
+        let total = host.extensions.len() + host.inactive.len();
         let other_errors = host.other_errors();
 
         let mut list = v_flex().gap_2().p_2();

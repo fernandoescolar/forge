@@ -3,6 +3,7 @@
   "displayName": "Workspace Notes",
   "version": "0.1.0",
   "private": true,
+  "engines": { "forge": "^0.2.0" },
   "description": "Example Forge extension: a React panel rendered natively with GPUI",
   "forge": {
     "entry": "src/extension.tsx",

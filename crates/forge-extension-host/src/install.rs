@@ -67,7 +67,8 @@ pub fn install_from_package(cx: &mut App) {
 /// it, when one with its id is running).
 pub async fn install_package(package: &Path, extensions_dir: &Path, cx: &mut gpui::AsyncApp) -> Result<Installed> {
     let unpacked = crate::package::unpack(package, extensions_dir).await?;
-    read_manifest(&unpacked.root)?.context("the package's extension is not built (no dist/extension.js)")?;
+    let discovered = read_manifest(&unpacked.root)?.context("the package's extension is not built (no dist/extension.js)")?;
+    crate::compat::compatible(discovered.engine.as_deref()).with_context(|| format!("{} cannot run in this Forge", discovered.info.name))?;
     let host = cx.update(|cx| ExtensionHost::global(cx)).context("the extension host is not running")?;
     let destination = cx.update(|cx| {
         // Stop the running copy before its folder is replaced.
@@ -127,6 +128,7 @@ pub enum Installed {
 pub fn install(source: &Path, extensions_dir: &Path, cx: &mut App) -> Result<Installed> {
     let discovered = read_manifest(source)?.context("this folder's package.json has no `forge` section, so it is not a Forge extension")?;
     let name = discovered.info.name.clone();
+    crate::compat::compatible(discovered.engine.as_deref()).with_context(|| format!("{name} cannot run in this Forge"))?;
     let folder = source.file_name().context("not a folder")?;
     let destination = extensions_dir.join(folder);
     if destination != source {
