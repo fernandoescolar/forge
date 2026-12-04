@@ -1,0 +1,33 @@
+[package]
+name = "forge-deps"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Dependencies of Rust, JavaScript, Go and Python projects: versions in manifests and the Dependencies tab"
+
+[dependencies]
+anyhow.workspace = true
+editor = { path = "../../vendor/zed/crates/editor" }
+forge-ui = { path = "../forge-ui" }
+futures.workspace = true
+gpui = { path = "../../vendor/zed/crates/gpui" }
+http_client = { path = "../../vendor/zed/crates/http_client" }
+language = { path = "../../vendor/zed/crates/language" }
+log = "0.4"
+lsp = { path = "../../vendor/zed/crates/lsp" }
+paths = { path = "../../vendor/zed/crates/paths" }
+project = { path = "../../vendor/zed/crates/project" }
+schemars = "1.0"
+serde.workspace = true
+serde_json.workspace = true
+task = { path = "../../vendor/zed/crates/task" }
+text = { path = "../../vendor/zed/crates/text" }
+theme = { path = "../../vendor/zed/crates/theme" }
+ui = { path = "../../vendor/zed/crates/ui" }
+url.workspace = true
+workspace = { path = "../../vendor/zed/crates/workspace" }
+
+[dev-dependencies]
+http_client = { path = "../../vendor/zed/crates/http_client", features = ["test-support"] }
+tempfile.workspace = true

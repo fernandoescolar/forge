@@ -234,6 +234,7 @@ fn main() {
         forge_output::init(cx);
         forge_git::init(cx);
         forge_dotnet::init(cx);
+        forge_deps::init(cx);
         prompts::init(cx);
         menus::init(cx);
         windows::init(cx);

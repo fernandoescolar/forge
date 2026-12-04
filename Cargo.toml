@@ -22,6 +22,7 @@ members = [
   "crates/forge-git",
   "crates/dotnet-model",
   "crates/forge-dotnet",
+  "crates/forge-deps",
 ]
 exclude = ["vendor", "extensions"]
 

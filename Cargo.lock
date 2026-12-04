@@ -3574,6 +3574,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "forge-deps"
+version = "0.0.1-beta"
+dependencies = [
+ "anyhow",
+ "editor",
+ "forge-ui",
+ "futures",
+ "gpui",
+ "http_client",
+ "language",
+ "log",
+ "lsp",
+ "paths",
+ "project",
+ "schemars",
+ "serde",
+ "serde_json",
+ "task",
+ "tempfile",
+ "text",
+ "theme",
+ "ui",
+ "url",
+ "workspace",
+]
+
+[[package]]
 name = "forge-dotnet"
 version = "0.0.1-beta"
 dependencies = [
@@ -3841,6 +3868,7 @@ dependencies = [
  "file_finder",
  "file_icons",
  "forge-agents",
+ "forge-deps",
  "forge-dotnet",
  "forge-extension-host",
  "forge-git",

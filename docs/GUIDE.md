@@ -9,6 +9,7 @@ Forge is the opinionated IDE for real-world .NET, Go, Rust and JavaScript develo
 - [Settings](#settings) and [colours and fonts](#colours-and-fonts)
 - [Run and debug](#run-and-debug) and the [terminal](#terminal)
 - [.NET](#net)
+- [Dependencies](#dependencies)
 - [Tests](#tests)
 - [Agents](#agents)
 - [Git and GitHub](#git-and-github)
@@ -217,6 +218,20 @@ The **Solution Explorer** shows `.sln`/`.slnx` solutions as Visual Studio does: 
 The **NuGet** tab browses, installs, updates and consolidates packages, including with central package management. In project files, package names complete as you type, and outdated versions are marked; ⌘↩ (or ⌘.) updates one.
 
 ![The Solution Explorer with a solution of three projects, their dependencies and NuGet packages; reference counts above each member of the open file](images/solution-explorer.jpg)
+
+## Dependencies
+
+What the NuGet support does for .NET, Forge also does for Rust, JavaScript, Go and Python, in `Cargo.toml`, `package.json`, `go.mod`, `pyproject.toml` and `requirements*.txt`:
+
+- **Hints.** After each dependency with a version, `⬆ 1.4.0` says a newer version exists, and `✓` says it is the newest. Versions come from crates.io (its sparse index, without yanked versions), the npm registry, the Go module proxy and PyPI, looked up again after a while.
+- **Completions.** Package names complete as you type, from the crates.io and npm searches (the Go proxy and PyPI have none). Versions complete wherever one is being written, newest first.
+- **Code actions.** On a dependency, ⌘. (or ⌘↩) offers *Update … to x.y*, *Choose a version of …* (a list marking updates and downgrades) and *Update every dependency in this file*. The file changes in the editor, so you review it before saving, and ⌘Z undoes it.
+
+Versions keep their operator: `^1.2.3` becomes `^2.0.0`, `>=2.31` in a requirements file becomes `>=2.32.3`, and Go's keep their `v`. What isn't one plain version is left alone: `workspace:*`, git and path dependencies, `1.x`, ranges with two bounds and Cargo's `workspace = true`.
+
+The **Dependencies** tab (Tools › *Dependencies…*) lists every manifest of the workspace, with each dependency's version and the newest one; *Only outdated* hides the rest. *Update* moves one dependency to its newest version and *Update All* every outdated one of a manifest. Forge saves the file, then runs in a terminal what brings the lockfile up to date: `cargo update --workspace`, `go mod tidy`, or the package's package manager's `install` (npm, pnpm, Yarn or Bun, from its `packageManager` field or its lockfile). *Refresh* looks every version up again.
+
+Its settings (hints, completions and whether to offer prereleases) are on the Settings tab's Dependencies page (`dependencies.json`).
 
 ## Tests
 

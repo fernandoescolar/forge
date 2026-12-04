@@ -941,6 +941,7 @@ fn tools_menu(platform: MenuPlatform, state: &MenuState, extensions: &ExtensionE
             MenuItem::action("Environment…", forge_http::SelectEnvironment),
             MenuItem::action("Clear Cookies", forge_http::ClearCookies),
         ])),
+        MenuItem::action("Dependencies…", forge_deps::OpenDependencies),
     ];
     if state.has_solution {
         items.push(MenuItem::submenu(Menu::new(".NET").items([
@@ -1227,6 +1228,7 @@ mod tests {
             forge_update::init(cx);
             forge_git::init(cx);
             forge_dotnet::init(cx);
+            forge_deps::init(cx);
             forge_toolchain::init(cx);
             // The app runs it from `forge_languages::init`, which needs the language registry.
             forge_languages::type_hierarchy::init(cx);

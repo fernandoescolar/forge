@@ -27,6 +27,7 @@ forge-update = { path = "../forge-update" }
 forge-output = { path = "../forge-output" }
 forge-git = { path = "../forge-git" }
 forge-dotnet = { path = "../forge-dotnet" }
+forge-deps = { path = "../forge-deps" }
 forge-remote-server = { path = "../forge-remote-server", default-features = false }
 recent_projects = { path = "../../vendor/zed/crates/recent_projects", default-features = false }
 remote_connection = { path = "../../vendor/zed/crates/remote_connection" }
