@@ -24,7 +24,64 @@
 
 use std::collections::HashMap;
 
-const METHODS: &[&str] = &["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE", "CONNECT"];
+const METHODS: &[&str] = &["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE", "CONNECT", "GRPC", "WEBSOCKET"];
+
+/// What a request line's method asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Http,
+    /// `GRPC host:port/package.Service/Method`, with a JSON message as its body.
+    Grpc,
+    /// `WEBSOCKET ws://…`, with its messages as the body, between `===` lines.
+    WebSocket,
+}
+
+impl Kind {
+    pub fn of(method: &str) -> Kind {
+        match method {
+            "GRPC" => Kind::Grpc,
+            "WEBSOCKET" => Kind::WebSocket,
+            _ => Kind::Http,
+        }
+    }
+}
+
+/// A message a WebSocket request sends.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WsMessage {
+    pub text: String,
+    /// Messages from the server to wait for before sending it (`=== wait-for-server`, once
+    /// per line).
+    pub wait_for_server: usize,
+}
+
+/// A WebSocket request's messages: its body split at `===` lines. Each
+/// `=== wait-for-server` line makes the next message wait for one more from the server.
+pub fn websocket_messages(body: &str) -> Vec<WsMessage> {
+    let mut messages = Vec::new();
+    let mut current: Vec<&str> = Vec::new();
+    let mut waits = 0;
+    let flush = |current: &mut Vec<&str>, waits: &mut usize, messages: &mut Vec<WsMessage>| {
+        let text = current.join("\n").trim().to_string();
+        current.clear();
+        if !text.is_empty() {
+            messages.push(WsMessage { text, wait_for_server: std::mem::take(waits) });
+        }
+    };
+    for line in body.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("===") {
+            flush(&mut current, &mut waits, &mut messages);
+            if rest.trim() == "wait-for-server" {
+                waits += 1;
+            }
+        } else {
+            current.push(line);
+        }
+    }
+    flush(&mut current, &mut waits, &mut messages);
+    messages
+}
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RequestSpec {
@@ -44,6 +101,11 @@ pub struct RequestSpec {
     pub no_cookie_jar: bool,
     /// From `# @prompt name description`: values asked for before sending.
     pub prompts: Vec<Prompt>,
+    /// From `# @proto path`: the `.proto` file of a gRPC request's service, for servers
+    /// without reflection (relative to the `.http` file).
+    pub proto: Option<String>,
+    /// From `# @import-path path`: where the `.proto` file's imports are.
+    pub import_paths: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -101,6 +163,7 @@ fn comment(line: &str) -> Option<&str> {
 fn parse_block(start: u32, lines: &[&str]) -> Option<RequestSpec> {
     let mut name = None;
     let (mut no_redirect, mut no_cookie_jar, mut prompts) = (false, false, Vec::new());
+    let (mut proto, mut import_paths) = (None, Vec::new());
     let mut index = 0;
     // Before the request line: blank lines, comments, metadata and variables.
     let (method, url, row) = loop {
@@ -119,6 +182,10 @@ fn parse_block(start: u32, lines: &[&str]) -> Option<RequestSpec> {
                 if !name.is_empty() {
                     prompts.push(Prompt { name: name.to_string(), description });
                 }
+            } else if let Some(path) = text.strip_prefix("@proto ") {
+                proto = Some(path.trim().to_string()).filter(|p| !p.is_empty());
+            } else if let Some(path) = text.strip_prefix("@import-path ") {
+                import_paths.push(path.trim().to_string());
             } else if text == "@no-redirect" {
                 no_redirect = true;
             } else if text == "@no-cookie-jar" {
@@ -164,7 +231,7 @@ fn parse_block(start: u32, lines: &[&str]) -> Option<RequestSpec> {
     }
     let body = lines[index.min(lines.len())..].join("\n").trim_end().to_string();
     let body = (!body.trim().is_empty()).then_some(body);
-    Some(RequestSpec { name, method, url, headers, body, row, no_redirect, no_cookie_jar, prompts })
+    Some(RequestSpec { name, method, url, headers, body, row, no_redirect, no_cookie_jar, prompts, proto, import_paths })
 }
 
 /// What `{{…}}` can refer to besides the file's variables.
@@ -268,6 +335,21 @@ pub fn json_path(json: &serde_json::Value, path: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_grpc_and_websocket_requests() {
+        let text = "# @name hello\n# @proto ../protos/greet.proto\n# @import-path ../protos\nGRPC localhost:5001/greet.Greeter/SayHello\nauthorization: Bearer {{token}}\n\n{\"name\": \"Ada\"}\n###\nWEBSOCKET ws://localhost:8080/ws\n\n===\n{\"type\": \"hello\"}\n=== wait-for-server\n=== wait-for-server\nping\n";
+        let requests = requests(text);
+        assert_eq!(requests[0].method, "GRPC");
+        assert_eq!(Kind::of(&requests[0].method), Kind::Grpc);
+        assert_eq!(requests[0].url, "localhost:5001/greet.Greeter/SayHello");
+        assert_eq!(requests[0].proto.as_deref(), Some("../protos/greet.proto"));
+        assert_eq!(requests[0].import_paths, ["../protos"]);
+        assert_eq!(requests[0].body.as_deref(), Some("{\"name\": \"Ada\"}"));
+        assert_eq!(Kind::of(&requests[1].method), Kind::WebSocket);
+        let messages = websocket_messages(requests[1].body.as_deref().unwrap());
+        assert_eq!(messages, [WsMessage { text: "{\"type\": \"hello\"}".into(), wait_for_server: 0 }, WsMessage { text: "ping".into(), wait_for_server: 2 }]);
+    }
 
     const FILE: &str = "@host = http://localhost:5000
 @api = {{host}}/api

@@ -9,6 +9,7 @@ pub mod generate;
 pub mod history;
 pub mod parse;
 pub mod request;
+pub mod streams;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -318,6 +319,11 @@ pub struct Resolved {
     pub no_redirect: bool,
     #[serde(default)]
     pub no_cookie_jar: bool,
+    /// A gRPC request's `.proto` file and import paths, relative to its `.http` file.
+    #[serde(default)]
+    pub proto: Option<String>,
+    #[serde(default)]
+    pub import_paths: Vec<String>,
 }
 
 impl Resolved {
@@ -350,6 +356,20 @@ pub fn resolve_with(
         missing.extend(names);
         String::new()
     });
+    let kind = parse::Kind::of(&spec.method);
+    if kind != parse::Kind::Http {
+        // Not HTTP: the URL, headers and body go as written, with their variables.
+        let url = sub(&spec.url);
+        let headers: Vec<(String, String)> = spec.headers.iter().map(|(k, v)| (k.clone(), sub(v))).collect();
+        let body = spec.body.as_deref().map(&mut sub);
+        let proto = spec.proto.as_deref().map(&mut sub);
+        let import_paths = spec.import_paths.iter().map(|p| sub(p)).collect();
+        if !missing.is_empty() {
+            missing.dedup();
+            return Err(anyhow!("undefined: {}", missing.join(", ")));
+        }
+        return Ok(Resolved { name: spec.name.clone(), method: spec.method.clone(), url, headers, body, bytes: None, no_redirect: false, no_cookie_jar: spec.no_cookie_jar, proto, import_paths });
+    }
     let url = sub(&spec.url);
     let mut headers: Vec<(String, String)> = spec.headers.iter().map(|(k, v)| {
         let value = sub(v);
@@ -397,6 +417,8 @@ pub fn resolve_with(
         bytes,
         no_redirect: spec.no_redirect,
         no_cookie_jar: spec.no_cookie_jar,
+        proto: None,
+        import_paths: Vec::new(),
     })
 }
 
@@ -789,12 +811,21 @@ fn dispatch_reporting(workspace: &mut Workspace, file: PathBuf, resolved: Resolv
     set_text(&view, format!("// Sending {} {}…\n", resolved.method, resolved.url), false, cx);
     let task_file = file.clone();
     let workspace_handle = cx.entity().downgrade();
-    let task = cx.spawn_in(window, async move |_, cx| {
-        // The request runs off the UI thread and sends what is new (the status and headers
-        // first, then each piece of body); the tab adds it at its end, at most every 100 ms,
-        // instead of setting its whole text again.
-        let (updates_tx, mut updates) = futures::channel::mpsc::unbounded::<Arrived>();
-        let sending = cx.background_spawn({
+    // The request runs off the UI thread and sends what is new (the status and headers
+    // first, then each piece of body); the tab adds it at its end, at most every 100 ms,
+    // instead of setting its whole text again.
+    let (updates_tx, mut updates) = futures::channel::mpsc::unbounded::<Arrived>();
+    let sending: gpui::Task<Result<Exchange>> = match parse::Kind::of(&resolved.method) {
+        // WebSockets run on Tokio, as Zed's do; dropping the task closes the connection.
+        parse::Kind::WebSocket => {
+            let resolved = resolved.clone();
+            gpui_tokio::Tokio::spawn_result(cx, async move { streams::websocket(&resolved, Some(jar), updates_tx).await })
+        }
+        parse::Kind::Grpc => {
+            let (resolved, dir) = (resolved.clone(), file.parent().unwrap_or(Path::new(".")).to_path_buf());
+            cx.background_spawn(async move { streams::grpc(&resolved, dir, updates_tx).await })
+        }
+        parse::Kind::Http => cx.background_spawn({
             let resolved = resolved.clone();
             async move {
                 let mut sent = 0;
@@ -805,7 +836,9 @@ fn dispatch_reporting(workspace: &mut Workspace, file: PathBuf, resolved: Resolv
                 })
                 .await
             }
-        });
+        }),
+    };
+    let task = cx.spawn_in(window, async move |_, cx| {
         let mut shown = Shown::default();
         while let Some(first) = futures::StreamExt::next(&mut updates).await {
             let mut batch = vec![first];

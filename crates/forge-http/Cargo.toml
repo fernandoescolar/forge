@@ -8,15 +8,19 @@ description = "Send the requests in .http files and show their responses"
 
 [dependencies]
 anyhow.workspace = true
+async-tungstenite = { version = "0.33", features = ["tokio", "tokio-rustls-manual-roots"] }
 base64 = "0.22"
 md-5 = "0.10"
 chrono = "0.4"
 db = { path = "../../vendor/zed/crates/db" }
 editor = { path = "../../vendor/zed/crates/editor" }
+forge-process = { path = "../forge-process" }
 forge-ui = { path = "../forge-ui" }
 futures.workspace = true
 gpui = { path = "../../vendor/zed/crates/gpui" }
+gpui_tokio = { path = "../../vendor/zed/crates/gpui_tokio" }
 http_client = { path = "../../vendor/zed/crates/http_client" }
+http_client_tls = { path = "../../vendor/zed/crates/http_client_tls" }
 language = { path = "../../vendor/zed/crates/language" }
 log = "0.4"
 multi_buffer = { path = "../../vendor/zed/crates/multi_buffer" }
@@ -27,6 +31,8 @@ serde_json.workspace = true
 serde_json_lenient = "0.2"
 serde_yaml = { package = "serde_yaml_ng", version = "0.10" }
 sha2 = "0.10"
+smol = "2.0"
+tokio = { workspace = true }
 uuid.workspace = true
 workspace = { path = "../../vendor/zed/crates/workspace" }
 

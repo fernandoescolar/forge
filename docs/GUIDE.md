@@ -390,6 +390,26 @@ In a `.http` (or `.rest`) file, click the run button next to a request, or put t
 
 The response tab shows the status, time, size and headers, then the body (formatted when it is JSON). The body shows as it arrives, so slow and streaming responses (server-sent events, long downloads) fill in as they go. Forge keeps the first 8 MB of a body; a longer one is written to a file as it arrives, and the tab shows its beginning and where the whole of it is. A binary body (an image, a PDF, a zip) is saved to a file, and Forge offers to open it. Each `.http` file has one response tab, reused by every request you send from it; sending another request, or Terminal › *Cancel HTTP Request*, stops the one still running. Terminal › *HTTP Request History…* lists the requests you sent lately, from any file, to send one again.
 
+**WebSocket and gRPC.** A request line can also start with `WEBSOCKET` or `GRPC`, as in JetBrains' HTTP client.
+
+`WEBSOCKET ws://localhost:8080/ws` (or `wss://`) connects with the request's headers and the cookies earlier responses set. Then it sends the body's messages in order, each one after a `===` line. A `=== wait-for-server` line makes the next message wait for one from the server. After the last message the connection stays open until the server closes it or you cancel the request. The response tab shows the conversation as it happens, with the time of each message: `→` for what was sent, `←` for what came back.
+
+```http
+WEBSOCKET ws://localhost:8080/chat
+Authorization: Bearer {{token}}
+
+===
+{ "type": "join", "room": "general" }
+=== wait-for-server
+{ "type": "message", "text": "hello" }
+```
+
+`GRPC localhost:5001/greet.Greeter/SayHello` calls a gRPC method with the body as its JSON message and the headers as metadata. It runs [grpcurl](https://github.com/fullstorydev/grpcurl), which must be installed (`brew install grpcurl` or `go install github.com/fullstorydev/grpcurl/cmd/grpcurl@latest`).
+
+- The server's reflection describes its services. For a server without reflection, `# @proto ./protos/greet.proto` (and `# @import-path ./protos` when needed) names the `.proto` file.
+- Local hosts, `grpc://` and `http://` use plain HTTP/2; other hosts, `grpcs://` and `https://` use TLS.
+- A server stream's messages show as they arrive. A failed call shows its gRPC status and message.
+
 **Generating requests.** Tools › HTTP Requests › *Generate from OpenAPI…* writes a `.http` file with a request for each operation of an OpenAPI 3 or Swagger 2 document, in JSON or YAML, from a file or a URL (`https://…/swagger/v1/swagger.json`). The file goes next to the document, or at the root of the workspace when it came from a URL.
 
 - The first server becomes `@baseUrl`.

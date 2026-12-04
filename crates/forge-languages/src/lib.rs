@@ -254,7 +254,7 @@ mod tests {
 
         let http = Language::new(load_config("http"), Some(HTTP.into())).with_queries(load_queries("http")).expect("HTTP queries compile");
         assert!(http.grammar().unwrap().highlights_config.is_some());
-        let text = "@host = http://localhost:5000\n\n# @name login\nPOST {{host}}/login HTTP/1.1\nContent-Type: application/json\n\n{ \"user\": \"{{name}}\" }\n\n###\nGET https://example.com\n// done";
+        let text = "@host = http://localhost:5000\n\n# @name login\nPOST {{host}}/login HTTP/1.1\nContent-Type: application/json\n\n{ \"user\": \"{{name}}\" }\n\n###\nGET https://example.com\n// done\n###\nGRPC localhost:5001/greet.Greeter/SayHello\n\n{\"name\": \"Ada\"}\n###\nWEBSOCKET ws://localhost:8080/ws\n\n===\n{\"type\": \"hello\"}\n=== wait-for-server\nping";
         let mut parser = tree_sitter::Parser::new();
         parser.set_language(&HTTP.into()).unwrap();
         let tree = parser.parse(text, None).unwrap();
@@ -267,7 +267,7 @@ mod tests {
         while let Some(m) = matches.next() {
             rows.extend(m.captures().iter().map(|c| c.node.start_position().row));
         }
-        assert_eq!(rows, [3, 9], "one run button per request line");
+        assert_eq!(rows, [3, 9, 12, 16], "one run button per request line");
     }
 
     /// Makefiles: the queries compile, a Makefile parses without errors, and its targets,

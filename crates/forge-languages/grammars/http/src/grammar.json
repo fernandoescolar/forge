@@ -187,7 +187,7 @@
         "value": 3,
         "content": {
           "type": "PATTERN",
-          "value": "GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|TRACE|CONNECT"
+          "value": "GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|TRACE|CONNECT|GRPC|WEBSOCKET"
         }
       }
     },

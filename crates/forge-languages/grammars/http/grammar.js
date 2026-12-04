@@ -5,7 +5,7 @@
  *
  * Regenerate src/ with: npx tree-sitter-cli@0.25 generate --abi 14
  */
-const METHOD = /GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|TRACE|CONNECT/;
+const METHOD = /GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|TRACE|CONNECT|GRPC|WEBSOCKET/;
 
 module.exports = grammar({
   name: 'http',
