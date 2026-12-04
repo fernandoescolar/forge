@@ -456,6 +456,19 @@ npx forge-ext pack .          # → hello-0.1.0.forgeext
 
 To install a package, use **Tools › Extensions › Install from Package…** (or *Install* in the Extensions panel). Forge checks it is a built extension with its sidecars for this computer, unpacks it into `~/Library/Application Support/Forge/extensions/<name>` (on Linux, `~/.local/share/forge/extensions/<name>`), keeping Unix permissions so sidecars stay executable, and loads it, replacing an installed copy.
 
+### Publishing to the registry
+
+Forge's **Browse** tab lists the extensions in its registry: an `index.json` in a GitHub repository (`fernandoescolar/forge-extensions`), whose packages are assets of GitHub releases of each extension's own repository. To publish yours, give its `package.json` a `version`, a GitHub `repository` and `engines.forge`, then:
+
+```bash
+npx forge-ext publish .       # pack, upload to release v<version>, open a pull request on the index
+npx forge-ext publish . --dry-run   # only print the index entry (with its SHA-256 and size)
+```
+
+`publish` needs the GitHub CLI (`gh`), signed in. A package with sidecars is listed for the platforms that have all of them built. The registry's checks (download, SHA-256, name, version, `engines.forge`, sidecars, and that only the repository's owner changes an entry) are in [`registry/`](../registry/README.md), the template for the registry repository; `--index owner/repo` publishes to another registry.
+
+The `README.md`, and an `icon.png` if you have one, are linked from the version's tag, so the Browse tab shows the README of the version that's published. Forge installs a registry package only if its `name` and `version` are those of the index entry, and only if its download matches the entry's SHA-256.
+
 Extensions run with the user's rights: they can read files and run programs. Say what yours does in its description.
 
 ## Debugging

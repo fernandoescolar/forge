@@ -962,6 +962,8 @@ fn tools_menu(platform: MenuPlatform, state: &MenuState, extensions: &ExtensionE
         MenuItem::submenu(Menu::new("Extensions").items([
             MenuItem::action("Extensions Panel", forge_extension_host::panel::ToggleFocus),
             MenuItem::separator(),
+            MenuItem::action("Install from Registry…", forge_extension_host::browse::InstallFromRegistry),
+            MenuItem::action("Update All Extensions", forge_extension_host::browse::UpdateAllExtensions),
             MenuItem::action("Install from Package…", forge_extension_host::install::InstallFromPackage),
             MenuItem::action("Install from Folder…", forge_extension_host::install::InstallFromFolder),
             MenuItem::action("Reveal Extensions Folder", OpenExtensionsFolder),
@@ -1226,6 +1228,7 @@ mod tests {
             forge_agents::init(cx);
             forge_extension_host::panel::init(cx);
             forge_extension_host::install::init(cx);
+            forge_extension_host::browse::init(cx);
             forge_http::init(cx);
             forge_github::init(cx);
             forge_update::init(cx);
