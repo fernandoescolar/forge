@@ -18,6 +18,7 @@ command_palette_hooks = { path = "../../vendor/zed/crates/command_palette_hooks"
 editor = { path = "../../vendor/zed/crates/editor" }
 fs = { path = "../../vendor/zed/crates/fs" }
 futures = "0.3"
+http_client = { path = "../../vendor/zed/crates/http_client" }
 fuzzy = { path = "../../vendor/zed/crates/fuzzy" }
 ide-api = { path = "../ide-api" }
 gpui = { path = "../../vendor/zed/crates/gpui" }
@@ -29,6 +30,7 @@ paths = { path = "../../vendor/zed/crates/paths" }
 project = { path = "../../vendor/zed/crates/project" }
 rquickjs = "0.14"
 semver = "1"
+sha2 = "0.10"
 schemars = { version = "1.0", features = ["indexmap2"] }
 serde.workspace = true
 serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
@@ -44,6 +46,7 @@ util = { path = "../../vendor/zed/crates/util" }
 workspace = { path = "../../vendor/zed/crates/workspace" }
 
 [dev-dependencies]
+http_client = { path = "../../vendor/zed/crates/http_client", features = ["test-support"] }
 editor = { path = "../../vendor/zed/crates/editor", features = ["test-support"] }
 fs = { path = "../../vendor/zed/crates/fs", features = ["test-support"] }
 gpui = { path = "../../vendor/zed/crates/gpui", features = ["test-support"] }

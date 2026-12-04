@@ -10,6 +10,7 @@ use gpui::{App, PathPromptOptions, actions};
 use workspace::{Toast, Workspace, notifications::NotificationId};
 
 use crate::host::{ExtensionHost, read_manifest};
+use crate::registry::{Candidate, Source, SourceKind, write_source};
 
 actions!(extensions, [
     /// Installs a built extension from a folder.
@@ -67,6 +68,27 @@ pub fn install_from_package(cx: &mut App) {
 /// it, when one with its id is running).
 pub async fn install_package(package: &Path, extensions_dir: &Path, cx: &mut gpui::AsyncApp) -> Result<Installed> {
     let unpacked = crate::package::unpack(package, extensions_dir).await?;
+    install_unpacked(unpacked, extensions_dir, Source::new(SourceKind::Package), cx)
+}
+
+/// Downloads `candidate` from the registry at `registry`, checks it is what the index
+/// says, and installs it (replacing and reloading an installed copy).
+pub async fn install_from_registry(candidate: &Candidate, registry: &str, extensions_dir: &Path, cx: &mut gpui::AsyncApp) -> Result<Installed> {
+    let client = cx.update(|cx| cx.http_client());
+    let data = crate::registry::download(&client, &candidate.package).await?;
+    std::fs::create_dir_all(extensions_dir).with_context(|| format!("cannot create {}", extensions_dir.display()))?;
+    let file = tempfile::Builder::new().prefix(".download-").suffix(".forgeext").tempfile_in(extensions_dir).context("cannot save the download")?;
+    std::fs::write(file.path(), &data).context("cannot save the download")?;
+    let unpacked = crate::package::unpack(file.path(), extensions_dir).await?;
+    crate::registry::check_unpacked(&unpacked.info, candidate)?;
+    let mut source = Source::new(SourceKind::Registry);
+    source.registry = Some(registry.to_string());
+    source.version = Some(candidate.version.version.clone());
+    source.sha256 = Some(candidate.package.sha256.to_lowercase());
+    install_unpacked(unpacked, extensions_dir, source, cx)
+}
+
+fn install_unpacked(unpacked: crate::package::Unpacked, extensions_dir: &Path, source: Source, cx: &mut gpui::AsyncApp) -> Result<Installed> {
     let discovered = read_manifest(&unpacked.root)?.context("the package's extension is not built (no dist/extension.js)")?;
     crate::compat::compatible(discovered.engine.as_deref()).with_context(|| format!("{} cannot run in this Forge", discovered.info.name))?;
     let host = cx.update(|cx| ExtensionHost::global(cx)).context("the extension host is not running")?;
@@ -77,6 +99,9 @@ pub async fn install_package(package: &Path, extensions_dir: &Path, cx: &mut gpu
         (was_loaded, crate::package::place(unpacked, extensions_dir))
     });
     let (replaced, destination) = (destination.0, destination.1?);
+    if let Err(e) = write_source(&destination, &source) {
+        log::warn!("{e:#}");
+    }
     let installed = read_manifest(&destination)?.context("the installed extension has no manifest")?;
     let name = installed.info.name.clone();
     cx.update(|cx| host.update(cx, |host, cx| host.load(installed, cx)));
@@ -136,6 +161,9 @@ pub fn install(source: &Path, extensions_dir: &Path, cx: &mut App) -> Result<Ins
             std::fs::remove_dir_all(&destination).with_context(|| format!("cannot replace {}", destination.display()))?;
         }
         copy_dir(source, &destination)?;
+        if let Err(e) = write_source(&destination, &Source::new(SourceKind::Folder)) {
+            log::warn!("{e:#}");
+        }
     }
     let host = ExtensionHost::global(cx).context("the extension host is not running")?;
     let installed = read_manifest(&destination)?.context("the copied extension has no manifest")?;
@@ -168,6 +196,75 @@ fn copy_dir(source: &Path, destination: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A registry install downloads the package, checks its SHA-256 and that it holds the
+    /// extension and version offered, records where it came from, and replaces an older one.
+    #[gpui::test]
+    async fn installs_from_the_registry(cx: &mut gpui::TestAppContext) {
+        use crate::registry::{Package, Version, read_source, sha256_hex};
+        use http_client::{AsyncBody, FakeHttpClient, Response};
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            let store = settings::SettingsStore::test(cx);
+            cx.set_global(store);
+        });
+        let tmp = tempfile::tempdir().unwrap();
+        let installed = tmp.path().join("installed");
+        let mut packages = std::collections::HashMap::new();
+        for version in ["1.0.0", "2.0.0"] {
+            let source = tmp.path().join(format!("src-{version}"));
+            std::fs::create_dir_all(source.join("dist")).unwrap();
+            std::fs::write(source.join("package.json"), format!(r#"{{"name":"hello","version":"{version}","forge":{{}}}}"#)).unwrap();
+            std::fs::write(source.join("dist/extension.js"), "var __forgeExtension = {};").unwrap();
+            let file = tmp.path().join(format!("hello-{version}.forgeext"));
+            crate::package::pack(&source, &file).await.unwrap();
+            packages.insert(format!("https://r/hello-{version}.forgeext"), std::fs::read(&file).unwrap());
+        }
+        let served = packages.clone();
+        let client = FakeHttpClient::create(move |request| {
+            let body = served.get(&request.uri().to_string()).cloned();
+            async move {
+                Ok(match body {
+                    Some(body) => Response::builder().status(200).body(AsyncBody::from(body)).unwrap(),
+                    None => Response::builder().status(404).body(AsyncBody::default()).unwrap(),
+                })
+            }
+        });
+        cx.update(|cx| cx.set_http_client(client));
+        let host = cx.update(|cx| ExtensionHost::init(vec![installed.clone()], cx)).unwrap();
+        let candidate = |version: &str, sha256: String| Candidate {
+            id: "hello".into(),
+            version: Version { version: version.into(), engine: None, published: None, packages: vec![] },
+            package: Package { platforms: None, url: format!("https://r/hello-{version}.forgeext"), sha256, size: None },
+        };
+        let sha = |version: &str| sha256_hex(&packages[&format!("https://r/hello-{version}.forgeext")]);
+        let mut async_cx = cx.to_async();
+
+        let tampered = install_from_registry(&candidate("1.0.0", sha("2.0.0")), "https://r/index.json", &installed, &mut async_cx).await;
+        assert!(tampered.is_err_and(|e| e.to_string().contains("SHA-256")));
+        let mislabeled = install_from_registry(&candidate("1.0.0", sha("1.0.0")).tap_version("1.5.0"), "https://r/index.json", &installed, &mut async_cx).await;
+        assert!(mislabeled.is_err_and(|e| e.to_string().contains("not 1.5.0")));
+        assert!(host.read_with(cx, |h, _| h.extensions.is_empty()));
+
+        let first = install_from_registry(&candidate("1.0.0", sha("1.0.0")), "https://r/index.json", &installed, &mut async_cx).await.unwrap();
+        assert!(matches!(first, Installed::Loaded(_)));
+        let source = read_source(&installed.join("hello")).unwrap();
+        assert_eq!((source.source, source.version.as_deref(), source.registry.as_deref()), (SourceKind::Registry, Some("1.0.0"), Some("https://r/index.json")));
+        let second = install_from_registry(&candidate("2.0.0", sha("2.0.0")), "https://r/index.json", &installed, &mut async_cx).await.unwrap();
+        assert!(matches!(second, Installed::Replaced(_)));
+        assert_eq!(host.read_with(cx, |h, _| h.extensions.iter().map(|e| e.version.clone()).collect::<Vec<_>>()), [Some("2.0.0".to_string())]);
+        assert!(!std::fs::read_dir(&installed).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with('.')), "no downloads or staging folders left behind");
+    }
+
+    trait TapVersion {
+        fn tap_version(self, version: &str) -> Self;
+    }
+    impl TapVersion for Candidate {
+        fn tap_version(mut self, version: &str) -> Self {
+            self.version.version = version.into();
+            self
+        }
+    }
 
     #[gpui::test]
     async fn installs_and_loads_a_built_extension(cx: &mut gpui::TestAppContext) {

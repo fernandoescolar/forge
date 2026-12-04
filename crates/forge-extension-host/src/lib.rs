@@ -24,6 +24,7 @@ pub mod overview;
 pub mod package;
 pub mod panel;
 pub mod process;
+pub mod registry;
 pub mod surface;
 pub mod tab;
 mod text_view;
