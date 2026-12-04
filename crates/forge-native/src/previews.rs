@@ -5,9 +5,8 @@
 
 use std::sync::Arc;
 
-use editor::{Editor, EditorContextMenuExtension};
+use editor::EditorContextMenuExtension;
 use gpui::{App, Window};
-use tabular_data_preview::TabularDataPreviewPane;
 use workspace::MultiWorkspace;
 
 pub fn init(cx: &mut App) {
@@ -24,15 +23,20 @@ pub fn init(cx: &mut App) {
     })));
 }
 
-/// Whether the window's active item is an editor on a file the table preview reads. The
-/// context menu opens on the focused editor, which is the active item.
+/// File extensions the table preview reads (`tabular_data_preview`'s formats).
+const TABULAR_EXTENSIONS: &[&str] = &["csv", "tsv", "psv", "ssv", "jsonl", "ndjson"];
+
+/// Whether the window's active item is on a file the table preview reads. The context menu
+/// opens on the focused editor, which is the active item. The hook runs while that editor
+/// is being updated, so it can't be read: the project's active entry (the active item's
+/// file, which the workspace keeps) says which file it is.
 fn active_editor_is_tabular(window: &Window, cx: &App) -> bool {
     let Some(Some(root)) = window.root::<MultiWorkspace>() else { return false };
     let workspace = root.read(cx).workspace().read(cx);
-    workspace
-        .active_item(cx)
-        .and_then(|item| item.act_as::<Editor>(cx))
-        .is_some_and(|editor| TabularDataPreviewPane::is_tabular_data_file(&editor, cx))
+    let project = workspace.project().read(cx);
+    let Some(path) = project.active_entry().and_then(|entry| project.path_for_entry(entry, cx)) else { return false };
+    let extension = path.path.extension().unwrap_or_default();
+    TABULAR_EXTENSIONS.iter().any(|known| known.eq_ignore_ascii_case(extension))
 }
 
 #[cfg(test)]
@@ -71,7 +75,9 @@ mod tests {
             assert_eq!(cx.update(|window, cx| active_editor_is_tabular(window, cx)), tabular, "{file}");
         }
 
-        cx.update(|window, cx| {
+        // Zed builds the menu inside the active editor's update: the hook must not read it.
+        let editor = workspace.read_with(cx, |ws, cx| ws.active_item(cx).and_then(|item| item.act_as::<editor::Editor>(cx)).unwrap());
+        editor.update_in(cx, |_, window, cx| {
             let extension = cx.global::<EditorContextMenuExtension>().clone();
             ui::ContextMenu::build(window, cx, |menu, window, cx| (extension.0)(menu, window, cx));
         });
