@@ -88,6 +88,12 @@ This is a preview. Some of Forge's features don't work on a remote folder yet: c
 - **Replace:** ⇧⌘H (or *Find and Replace* in the Edit menu) adds the replacement field. Enter replaces the current match and moves to the next; ⌘Enter replaces them all, in the file or across the project.
 - **Up and Down** in the query go through your earlier searches.
 
+## Navigating code
+
+- **Calls:** Go › *Incoming Calls* (⌘K ⌘H) lists the functions that call the one at the cursor, and Go › *Outgoing Calls* the ones it calls; expand an entry to follow the chain, ⌘K ⌘H in the list switches direction, and Enter goes to the call. It works with any language server that offers call hierarchies (Roslyn does).
+- **Bookmarks:** mark lines to come back to them. Go › Bookmarks › *Toggle Bookmark* (⌘K ⌘K) adds one at the cursor's line or removes it (*Toggle Bookmark with Label…* names it), and the gutter shows it. ⌘K ⌘N and ⌘K ⌘⇧N go to the next and previous bookmark in the file. *Find Bookmark…* (⌘K ⌘⇧K) searches the project's bookmarks, with a preview, and *All Bookmarks* shows them as excerpts in one tab. Forge keeps them with the project. Turn the gutter marks off with `"gutter": { "bookmarks": false }`.
+- **Previews:** right-click a Markdown, SVG or table file (`.csv`, `.tsv`, `.jsonl`…) and choose *Open … Preview*, or press ⌘⇧V, to see it rendered: tables as a grid you can move around with the arrow keys and select in.
+
 ## Panels and layout
 
 Panels sit on the left, right and bottom of the window. Click a panel's button to show it, and click it again to hide it.
@@ -106,6 +112,8 @@ Forge remembers the layout: where each panel is, which ones are hidden and open,
 ## Settings
 
 **Forge › Settings…** (⌘,; on Linux and Windows, File › Preferences › Settings…) opens the Settings tab: every setting, in sections (Appearance, Editor, Workspace, Files, Languages, Terminal, Git, Debugging, Agents, .NET, Commits, and one per extension that has settings), with a search box. Changes save as you make them; a dot marks what differs from the default, and the arrow next to it resets it. Lists and maps open the file at the right place.
+
+**Key bindings.** **Forge › Key Bindings…** (⌘K ⌘S; on Linux and Windows, File › Preferences › Key Bindings…) opens a tab with every command and its keys. Search by name or by pressing the keys; double-click a row (or Enter) to change its keys or the context where they apply; right-click to remove a binding or copy its command; the filter shows conflicts. What you change goes to your `keymap.json`, which *Edit in JSON* opens.
 
 **Settings for one project.** With a folder open, the switch at the top of the tab goes from *User* (your settings, for every project) to the project's name: then the tab shows only what a project can set (languages and formatting, files, the terminal, commits…) and saves it in the project's `.forge/` folder (`.forge/settings.json`, `.forge/git.json`), where it wins over your settings. Settings the project doesn't set show your values; a dot marks those it sets, and the arrow removes them from the project. Commit the `.forge/` files to share them with whoever works on the project.
 
@@ -339,6 +347,8 @@ Remote servers go only to agents that take their transport (Claude Code takes bo
 ## Git and GitHub
 
 Git › *Changes* is the Git panel (stage, commit, push), *History* the commit graph.
+
+**Changes on a branch.** Git › *Changes on This Branch* shows in the Git panel every file the branch changed since the default branch (`origin/main`, say), and *Compare with Branch…* picks another base. Open the files as diffs to review the whole branch before a pull request. The menu at the top of the Changes tab goes back to the uncommitted changes.
 
 **Tags.** Git › *Create Tag…* tags the current commit (HEAD); to tag another one, right-click it in the History panel (or in the Git panel's commit list) and choose *Create Tag…*. Give it a name and, optionally, a message, which makes it an annotated tag. Tick *Push it to …* to send it to the branch's remote (`origin` when the branch tracks none) right away; Forge asks for credentials the way it does for a push.
 

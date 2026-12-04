@@ -20,6 +20,8 @@ actions!(
     [
         /// Shows Forge's version and the Zed revision it is built on.
         About,
+        /// Discards the active item's unsaved changes, reloading it from disk.
+        RevertFile,
         /// Opens the user settings file.
         OpenSettingsFile,
         /// Opens Forge's default settings (read-only).
@@ -144,7 +146,7 @@ pub fn init(cx: &mut App) {
                 ws.focus_panel::<forge_extension_host::ExtensionsPanel>(window, cx);
             })
             .register_action(|ws, _: &SelectRunTarget, window, cx| select_run_target(ws, window, cx))
-            .register_action(|ws, _: &workspace::ReloadActiveItem, window, cx| {
+            .register_action(|ws, _: &RevertFile, window, cx| {
                 if let Some(item) = ws.active_item(cx) {
                     item.reload(ws.project().clone(), window, cx).detach_and_log_err(cx);
                 }
@@ -154,6 +156,10 @@ pub fn init(cx: &mut App) {
                 open_config_file(ws, paths::settings_file(), crate::config_files::USER_SETTINGS, window, cx)
             })
             .register_action(|ws, _: &OpenKeymapFile, window, cx| {
+                open_config_file(ws, paths::keymap_file(), crate::config_files::KEYMAP, window, cx)
+            })
+            // The keymap editor's *Edit in JSON*.
+            .register_action(|ws, _: &zed_actions::OpenKeymapFile, window, cx| {
                 open_config_file(ws, paths::keymap_file(), crate::config_files::KEYMAP, window, cx)
             })
             .register_action(|ws, _: &OpenAgentsFile, window, cx| {
@@ -477,6 +483,7 @@ fn forge_menu() -> Menu {
         MenuItem::action("Check for Updates…", forge_update::CheckForUpdates),
         MenuItem::separator(),
         MenuItem::action("Settings…", crate::settings_view::OpenSettings),
+        MenuItem::action("Key Bindings…", zed_actions::OpenKeymap),
         configuration_files(),
         MenuItem::separator(),
         MenuItem::os_submenu("Services", SystemMenuType::Services),
@@ -508,7 +515,7 @@ fn mac_file_menu(state: &MenuState) -> Menu {
         MenuItem::action("Save", workspace::Save { save_intent: None }),
         MenuItem::action("Save As…", workspace::SaveAs),
         MenuItem::action("Save All", workspace::SaveAll { save_intent: None }),
-        MenuItem::action("Revert to Saved", workspace::ReloadActiveItem),
+        MenuItem::action("Revert to Saved", RevertFile),
     ])
 }
 
@@ -526,7 +533,7 @@ fn other_file_menu(platform: MenuPlatform, state: &MenuState) -> Menu {
         MenuItem::action("Save", workspace::Save { save_intent: None }),
         MenuItem::action("Save As…", workspace::SaveAs),
         MenuItem::action("Save All", workspace::SaveAll { save_intent: None }),
-        MenuItem::action("Revert File", workspace::ReloadActiveItem),
+        MenuItem::action("Revert File", RevertFile),
         MenuItem::separator(),
         MenuItem::action("Close Editor", workspace::CloseActiveItem { save_intent: None, close_pinned: true }),
         MenuItem::action("Close All Editors", workspace::CloseAllItemsAndPanes::default()),
@@ -535,6 +542,7 @@ fn other_file_menu(platform: MenuPlatform, state: &MenuState) -> Menu {
         MenuItem::separator(),
         MenuItem::submenu(Menu::new("Preferences").items([
             MenuItem::action("Settings…", crate::settings_view::OpenSettings),
+            MenuItem::action("Key Bindings…", zed_actions::OpenKeymap),
             configuration_files(),
             MenuItem::separator(),
             MenuItem::action("Theme…", zed_actions::theme_selector::Toggle::default()),
@@ -799,10 +807,27 @@ fn go_menu() -> Menu {
         MenuItem::action("Go to Implementation", ed::GoToImplementation::default()),
         MenuItem::action("Find All References", ed::FindAllReferences::default()),
         MenuItem::action("Type Hierarchy", forge_languages::type_hierarchy::ShowTypeHierarchy),
+        MenuItem::action("Incoming Calls", zed_actions::ShowIncomingCalls),
+        MenuItem::action("Outgoing Calls", zed_actions::ShowOutgoingCalls),
+        MenuItem::separator(),
+        bookmarks_menu(),
         MenuItem::separator(),
         MenuItem::action("Next Problem", ed::GoToDiagnostic::default()),
         MenuItem::action("Previous Problem", ed::GoToPreviousDiagnostic::default()),
     ])
+}
+
+fn bookmarks_menu() -> MenuItem {
+    use editor::actions as ed;
+    MenuItem::submenu(Menu::new("Bookmarks").items([
+        MenuItem::action("Toggle Bookmark", ed::ToggleBookmark),
+        MenuItem::action("Toggle Bookmark with Label…", ed::ToggleBookmarkWithLabel),
+        MenuItem::action("Next Bookmark", ed::GoToNextBookmark),
+        MenuItem::action("Previous Bookmark", ed::GoToPreviousBookmark),
+        MenuItem::separator(),
+        MenuItem::action("Find Bookmark…", project_bookmarks::ToggleProjectBookmarks),
+        MenuItem::action("All Bookmarks", ed::ViewBookmarks),
+    ]))
 }
 
 fn run_menu(state: &MenuState) -> Menu {
@@ -844,6 +869,8 @@ fn git_menu() -> Menu {
         MenuItem::action("Changes", zed_actions::git_panel::ToggleFocus),
         MenuItem::action("History", forge_git::history::ToggleHistory),
         MenuItem::action("Project Diff", git_ui::project_diff::Diff),
+        MenuItem::action("Changes on This Branch", git_ui::git_panel::ShowBranchChanges),
+        MenuItem::action("Compare with Branch…", git_ui::git_panel::CompareAgainstBase),
         MenuItem::separator(),
         MenuItem::action("Commit…", git::Commit),
         MenuItem::action("Write Commit Message with the Agent", forge_agents::commit_message::WriteCommitMessage),
@@ -1189,6 +1216,9 @@ mod tests {
             theme_selector::init(cx);
             diagnostics::init(cx);
             outline::init(cx);
+            call_hierarchy::init(cx);
+            project_bookmarks::init(cx);
+            keymap_editor::init(cx);
             forge_agents::init(cx);
             forge_extension_host::panel::init(cx);
             forge_extension_host::install::init(cx);

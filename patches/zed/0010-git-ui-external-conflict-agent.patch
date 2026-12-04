@@ -1,5 +1,5 @@
 diff --git a/crates/git_ui/src/conflict_view.rs b/crates/git_ui/src/conflict_view.rs
-index 36b9306..5c70a2b 100644
+index cfa82317..ea1d2022 100644
 --- a/crates/git_ui/src/conflict_view.rs
 +++ b/crates/git_ui/src/conflict_view.rs
 @@ -23,6 +23,16 @@ use zed_actions::agent::{
@@ -47,7 +47,7 @@ index 36b9306..5c70a2b 100644
              || self.conflicted_paths.is_empty()
              || self.dismissed
 diff --git a/crates/git_ui/src/git_ui.rs b/crates/git_ui/src/git_ui.rs
-index 24d2a50..e6d29b7 100644
+index d2a69527..2cbdf4ff 100644
 --- a/crates/git_ui/src/git_ui.rs
 +++ b/crates/git_ui/src/git_ui.rs
 @@ -61,7 +61,7 @@ pub mod text_diff_view;

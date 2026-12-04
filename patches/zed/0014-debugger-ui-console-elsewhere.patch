@@ -1,4 +1,5 @@
 diff --git a/crates/debugger_ui/src/debugger_panel.rs b/crates/debugger_ui/src/debugger_panel.rs
+index f97a6467..29fd8981 100644
 --- a/crates/debugger_ui/src/debugger_panel.rs
 +++ b/crates/debugger_ui/src/debugger_panel.rs
 @@ -18,7 +18,7 @@ use dap::{client::SessionId, debugger_settings::DebuggerSettings};
@@ -18,9 +19,9 @@ diff --git a/crates/debugger_ui/src/debugger_panel.rs b/crates/debugger_ui/src/d
 +    /// panes leave the Console out, as one view can't be drawn in two places.
 +    console_elsewhere: bool,
  }
-
+ 
  impl DebugPanel {
-@@ -120,9 +123,42 @@ impl DebugPanel {
+@@ -120,10 +123,43 @@ impl DebugPanel {
                  is_zoomed: false,
                  _subscriptions: [focus_subscription, breakpoint_subscription],
                  debug_scenario_scheduled_last: true,
@@ -28,7 +29,7 @@ diff --git a/crates/debugger_ui/src/debugger_panel.rs b/crates/debugger_ui/src/d
              }
          })
      }
-+
+ 
 +    /// Shows the sessions' consoles outside the panel (see `active_console`), or back in
 +    /// their sessions' panes.
 +    pub fn set_console_elsewhere(
@@ -60,9 +61,10 @@ diff --git a/crates/debugger_ui/src/debugger_panel.rs b/crates/debugger_ui/src/d
 +        let running = self.active_session.as_ref()?.read(cx).running_state();
 +        Some(running.read(cx).console().clone().into())
 +    }
-
++
      pub(crate) fn focus_active_item(&mut self, window: &mut Window, cx: &mut Context<Self>) {
          let Some(session) = self.active_session.clone() else {
+             return;
 @@ -553,7 +589,10 @@ impl DebugPanel {
              .as_ref()
              .map(|session| session.read(cx).running_state().clone())
@@ -73,7 +75,7 @@ diff --git a/crates/debugger_ui/src/debugger_panel.rs b/crates/debugger_ui/src/d
 +                pane_items_status.shift_remove(&DebuggerPaneItem::Console);
 +            }
              let this = cx.weak_entity();
-
+ 
              let context_menu = ContextMenu::build(window, cx, |mut menu, _window, _cx| {
 @@ -1061,6 +1100,9 @@ impl DebugPanel {
          window: &mut Window,
@@ -99,15 +101,16 @@ diff --git a/crates/debugger_ui/src/debugger_panel.rs b/crates/debugger_ui/src/d
              });
          });
 diff --git a/crates/debugger_ui/src/session/running.rs b/crates/debugger_ui/src/session/running.rs
+index 1ddcb324..03584ffc 100644
 --- a/crates/debugger_ui/src/session/running.rs
 +++ b/crates/debugger_ui/src/session/running.rs
-@@ -1652,8 +1652,7 @@ impl RunningState {
+@@ -1690,8 +1690,7 @@ impl RunningState {
          &self.stack_frame_list
      }
-
+ 
 -    #[cfg(test)]
 -    pub fn console(&self) -> &Entity<Console> {
 +    pub(crate) fn console(&self) -> &Entity<Console> {
          &self.console
      }
-
+ 

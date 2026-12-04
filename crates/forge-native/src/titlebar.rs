@@ -101,7 +101,7 @@ impl ForgeTitleBar {
         let repo = self.project.read(cx).active_repository(cx)?;
         let repo = repo.read(cx);
         let changed = repo.status_summary().count;
-        let tracking = repo.branch.as_ref().and_then(|b| b.tracking_status());
+        let tracking = repo.branch.as_ref().and_then(|b| b.upstream.as_ref()?.tracking.status());
         let (ahead, behind) = tracking.map(|t| (t.ahead, t.behind)).unwrap_or_default();
         let mut chip = h_flex().gap_1p5();
         let mut tooltip = Vec::new();

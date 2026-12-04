@@ -1,8 +1,8 @@
 diff --git a/crates/editor/src/editor.rs b/crates/editor/src/editor.rs
-index dc7cdad..326f21d 100644
+index afaa9639..5d67eb59 100644
 --- a/crates/editor/src/editor.rs
 +++ b/crates/editor/src/editor.rs
-@@ -41,6 +41,7 @@ mod mouse_context_menu;
+@@ -42,6 +42,7 @@ mod mouse_context_menu;
  pub mod movement;
  mod persistence;
  mod runnables;
@@ -10,7 +10,7 @@ index dc7cdad..326f21d 100644
  mod rust_analyzer_ext;
  pub mod scroll;
  mod selections_collection;
-@@ -288,7 +289,7 @@ use crate::{
+@@ -292,7 +293,7 @@ use crate::{
          InlineValueCache,
          inlay_hints::{LspInlayHintData, inlay_hint_settings},
      },
@@ -20,10 +20,10 @@ index dc7cdad..326f21d 100644
      selections_collection::resolve_selections_wrapping_blocks,
      semantic_tokens::SemanticTokenState,
 diff --git a/crates/editor/src/element.rs b/crates/editor/src/element.rs
-index 77aa1db..8fafc52 100644
+index e7038226..a2c39193 100644
 --- a/crates/editor/src/element.rs
 +++ b/crates/editor/src/element.rs
-@@ -2734,7 +2734,12 @@ impl EditorElement {
+@@ -2739,7 +2739,12 @@ impl EditorElement {
                          .get((display_row.0.saturating_sub(gutter.range.start.0)) as usize)
                          .and_then(|row_info| Some((row_info.buffer_id?, row_info.buffer_row?)))
                          .and_then(|(buffer_id, buffer_row)| {
@@ -38,7 +38,7 @@ index 77aa1db..8fafc52 100644
  
                      gutter.layout_item(
 diff --git a/crates/editor/src/runnables.rs b/crates/editor/src/runnables.rs
-index 7ccecf1..9099c90 100644
+index 7ccecf10..9099c90c 100644
 --- a/crates/editor/src/runnables.rs
 +++ b/crates/editor/src/runnables.rs
 @@ -112,7 +112,7 @@ impl RunnableData {

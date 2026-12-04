@@ -1,16 +1,17 @@
 diff --git a/crates/editor/src/code_lens.rs b/crates/editor/src/code_lens.rs
+index 1f6263b4..4756c699 100644
 --- a/crates/editor/src/code_lens.rs
 +++ b/crates/editor/src/code_lens.rs
-@@ -14,7 +14,7 @@
-
+@@ -14,7 +14,7 @@ use ui::{Context, Window, div, prelude::*};
+ 
  use crate::{
-     Editor, LSP_REQUEST_DEBOUNCE_TIMEOUT, SelectionEffects,
+     Editor, LSP_REQUEST_DEBOUNCE_TIMEOUT, LspDataKind, SelectionEffects,
 -    actions::ToggleCodeLens,
 +    actions::{FindAllReferences, ToggleCodeLens},
      display_map::{BlockPlacement, BlockProperties, BlockStyle, CustomBlockId, RenderBlock},
      hover_links::HoverLink,
      runnables::RunnableTaskStatus,
-@@ -182,8 +182,20 @@
+@@ -187,8 +187,20 @@ fn try_show_references(
      window: &mut Window,
      cx: &mut Context<Editor>,
  ) -> bool {

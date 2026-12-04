@@ -1,7 +1,8 @@
 diff --git a/crates/language/src/language.rs b/crates/language/src/language.rs
+index d7a5cff9..7f2cd7b9 100644
 --- a/crates/language/src/language.rs
 +++ b/crates/language/src/language.rs
-@@ -524,6 +524,10 @@ pub trait LspAdapter: 'static + Send + Sync + DynLspInstaller {
+@@ -525,6 +525,10 @@ pub trait LspAdapter: 'static + Send + Sync + DynLspInstaller {
  
      fn process_diagnostics(&self, _: &mut lsp::PublishDiagnosticsParams, _: LanguageServerId) {}
  
@@ -13,9 +14,10 @@ diff --git a/crates/language/src/language.rs b/crates/language/src/language.rs
      fn retain_old_diagnostic(&self, _previous_diagnostic: &Diagnostic) -> bool {
          false
 diff --git a/crates/lsp/src/lsp.rs b/crates/lsp/src/lsp.rs
+index aa630278..7856d1fe 100644
 --- a/crates/lsp/src/lsp.rs
 +++ b/crates/lsp/src/lsp.rs
-@@ -1694,6 +1694,20 @@ impl LanguageServer {
+@@ -1688,6 +1688,20 @@ impl LanguageServer {
          Self::notify_internal::<T>(&self.outbound_tx, params)
      }
  
@@ -37,6 +39,7 @@ diff --git a/crates/lsp/src/lsp.rs b/crates/lsp/src/lsp.rs
          outbound_tx: &async_channel::Sender<OutboundMessage>,
          params: T::Params,
 diff --git a/crates/project/src/lsp_store.rs b/crates/project/src/lsp_store.rs
+index 4033927a..3c1f2c1a 100644
 --- a/crates/project/src/lsp_store.rs
 +++ b/crates/project/src/lsp_store.rs
 @@ -967,6 +967,7 @@ impl LocalLspStore {
@@ -47,7 +50,7 @@ diff --git a/crates/project/src/lsp_store.rs b/crates/project/src/lsp_store.rs
          let name = language_server.name();
          let server_id = language_server.server_id();
          language_server
-@@ -4847,6 +4848,8 @@ impl LspStore {
+@@ -4846,6 +4847,8 @@ impl LspStore {
          client.add_entity_message_handler(Self::handle_lsp_query_response);
          client.add_entity_request_handler(Self::handle_restart_language_servers);
          client.add_entity_request_handler(Self::handle_stop_language_servers);
@@ -56,7 +59,7 @@ diff --git a/crates/project/src/lsp_store.rs b/crates/project/src/lsp_store.rs
          client.add_entity_request_handler(Self::handle_cancel_language_server_work);
          client.add_entity_message_handler(Self::handle_start_language_server);
          client.add_entity_message_handler(Self::handle_update_language_server);
-@@ -12064,6 +12067,89 @@ impl LspStore {
+@@ -12116,6 +12119,89 @@ impl LspStore {
          self.as_local()?.language_server_for_id(id)
      }
  
@@ -147,9 +150,10 @@ diff --git a/crates/project/src/lsp_store.rs b/crates/project/src/lsp_store.rs
          &mut self,
          progress_params: lsp::ProgressParams,
 diff --git a/crates/proto/proto/lsp.proto b/crates/proto/proto/lsp.proto
+index 1ee2f83d..9d481725 100644
 --- a/crates/proto/proto/lsp.proto
 +++ b/crates/proto/proto/lsp.proto
-@@ -1128,6 +1128,22 @@ message StopLanguageServers {
+@@ -1129,6 +1129,22 @@ message StopLanguageServers {
    bool all = 4;
  }
  
@@ -173,24 +177,26 @@ diff --git a/crates/proto/proto/lsp.proto b/crates/proto/proto/lsp.proto
    uint64 project_id = 1;
    uint64 buffer_id = 2;
 diff --git a/crates/proto/proto/zed.proto b/crates/proto/proto/zed.proto
+index 070e36fc..6504afc3 100644
 --- a/crates/proto/proto/zed.proto
 +++ b/crates/proto/proto/zed.proto
-@@ -517,7 +517,10 @@ message Envelope {
-     ExecuteLspCommandResponse execute_lsp_command_response = 492;
-     RefreshDocumentHighlights refresh_document_highlights = 493;
-     GetTerminalShell get_terminal_shell = 494;
--    GetTerminalShellResponse get_terminal_shell_response = 495; // current max
-+    GetTerminalShellResponse get_terminal_shell_response = 495;
-+    NotifyLanguageServer notify_language_server = 496;
-+    GetLanguageServerExitStatus get_language_server_exit_status = 497;
-+    GetLanguageServerExitStatusResponse get_language_server_exit_status_response = 498; // current max
+@@ -527,6 +527,11 @@ message Envelope {
+     ResolveGlobalSkillPath resolve_global_skill_path = 502;
+     ResolveGlobalSkillPathResponse resolve_global_skill_path_response = 503;
+     ApplyGlobalSkillFileOperation apply_global_skill_file_operation = 504; // current max
++
++    // Forge (patches/zed): kept apart from Zed's numbers, which grow from "current max".
++    NotifyLanguageServer notify_language_server = 9001;
++    GetLanguageServerExitStatus get_language_server_exit_status = 9002;
++    GetLanguageServerExitStatusResponse get_language_server_exit_status_response = 9003;
    }
  
    reserved 87 to 88;
 diff --git a/crates/proto/src/proto.rs b/crates/proto/src/proto.rs
+index 95066b71..6d4eb6aa 100644
 --- a/crates/proto/src/proto.rs
 +++ b/crates/proto/src/proto.rs
-@@ -284,6 +284,9 @@ messages!(
+@@ -291,6 +291,9 @@ messages!(
      (RespondToContactRequest, Foreground),
      (RestartLanguageServers, Foreground),
      (StopLanguageServers, Background),
@@ -200,7 +206,7 @@ diff --git a/crates/proto/src/proto.rs b/crates/proto/src/proto.rs
      (RoomUpdated, Foreground),
      (SaveBuffer, Foreground),
      (SendChannelMessage, Background),
-@@ -577,6 +580,8 @@ request_messages!(
+@@ -584,6 +587,8 @@ request_messages!(
      (LspQueryResponse, Ack),
      (RestartLanguageServers, Ack),
      (StopLanguageServers, Ack),
@@ -209,7 +215,7 @@ diff --git a/crates/proto/src/proto.rs b/crates/proto/src/proto.rs
      (LspExtSwitchSourceHeader, LspExtSwitchSourceHeaderResponse),
      (LspExtGoToParentModule, LspExtGoToParentModuleResponse),
      (ExecuteLspCommand, ExecuteLspCommandResponse),
-@@ -757,6 +762,8 @@ entity_messages!(
+@@ -769,6 +774,8 @@ entity_messages!(
      LspQueryResponse,
      RestartLanguageServers,
      StopLanguageServers,

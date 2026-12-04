@@ -1,5 +1,5 @@
 diff --git a/crates/editor/src/code_actions.rs b/crates/editor/src/code_actions.rs
-index 2c64b1e..fced235 100644
+index 2c64b1e3..fced2352 100644
 --- a/crates/editor/src/code_actions.rs
 +++ b/crates/editor/src/code_actions.rs
 @@ -314,6 +314,20 @@ impl Editor {

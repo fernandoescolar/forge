@@ -12,8 +12,8 @@ use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use anyhow::{Context as _, Result};
 use async_trait::async_trait;
 use gpui::AsyncApp;
-use http_client::github::{AssetKind, GitHubLspBinaryVersion, latest_github_release};
-use http_client::github_download::{GithubBinaryMetadata, download_server_binary};
+use github_releases::{AssetKind, GitHubLspBinaryVersion, latest_github_release};
+use github_releases::{GithubBinaryMetadata, download_server_binary};
 use language::{
     LanguageServerId, LanguageServerName, LspAdapter, LspAdapterDelegate, LspInstaller, Toolchain,
 };
@@ -192,7 +192,8 @@ impl LspInstaller for OmniSharpLspAdapter {
             };
             if !(up_to_date && server_path.is_file()) {
                 download_server_binary(
-                    &*delegate.http_client(),
+                    &delegate.background_executor(),
+                    delegate.http_client(),
                     &url,
                     expected_digest.as_deref(),
                     &destination_path,

@@ -256,7 +256,7 @@ impl Surface {
                 }
                 icon.into_any_element()
             }
-            "spinner" => Icon::new(IconName::ArrowCircle).size(icon_size(&style)).color(Color::Muted).with_keyed_rotate_animation(eid, 2).into_any_element(),
+            "spinner" => Icon::new(IconName::ArrowCircle).size(icon_size(&style)).color(Color::Muted).with_rotate_animation(2).into_any_element(),
             "divider" => match node.str_prop("direction") {
                 Some("vertical") => Divider::vertical().into_any_element(),
                 _ => Divider::horizontal().into_any_element(),

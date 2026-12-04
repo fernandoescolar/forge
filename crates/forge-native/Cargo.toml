@@ -38,6 +38,10 @@ command_palette_hooks = { path = "../../vendor/zed/crates/command_palette_hooks"
 diagnostics = { path = "../../vendor/zed/crates/diagnostics" }
 multi_buffer = { path = "../../vendor/zed/crates/multi_buffer" }
 outline = { path = "../../vendor/zed/crates/outline" }
+call_hierarchy = { path = "../../vendor/zed/crates/call_hierarchy" }
+project_bookmarks = { path = "../../vendor/zed/crates/project_bookmarks" }
+tabular_data_preview = { path = "../../vendor/zed/crates/tabular_data_preview" }
+keymap_editor = { path = "../../vendor/zed/crates/keymap_editor" }
 schemars = { version = "1.0", features = ["indexmap2"] }
 serde.workspace = true
 theme_selector = { path = "../../vendor/zed/crates/theme_selector" }

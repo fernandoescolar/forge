@@ -67,8 +67,8 @@ pub(crate) fn shimmer(id: impl Into<gpui::ElementId>, text: SharedString, base: 
         .into_any_element()
 }
 
-pub(crate) fn spinner(id: impl Into<gpui::ElementId>, size: IconSize, color: Color) -> AnyElement {
-    Icon::new(IconName::LoadCircle).size(size).color(color).with_keyed_rotate_animation(id, 1).into_any_element()
+pub(crate) fn spinner(size: IconSize, color: Color) -> AnyElement {
+    Icon::new(IconName::LoadCircle).size(size).color(color).with_rotate_animation(1).into_any_element()
 }
 
 /// A row of the conversation list.
@@ -226,7 +226,7 @@ impl ThreadView {
             h_flex()
                 .gap_1()
                 .min_w_0()
-                .child(if waiting { Icon::new(IconName::Warning).size(IconSize::XSmall).color(Color::Warning).into_any_element() } else { spinner(("turn-spinner", user_ix), IconSize::XSmall, Color::Accent) })
+                .child(if waiting { Icon::new(IconName::Warning).size(IconSize::XSmall).color(Color::Warning).into_any_element() } else { spinner(IconSize::XSmall, Color::Accent) })
                 .child(Label::new(activity).size(LabelSize::Small).color(if waiting { Color::Warning } else { Color::Accent }).truncate())
                 .child(Label::new(elapsed).size(LabelSize::Small).color(Color::Muted))
                 .into_any_element()
@@ -261,7 +261,7 @@ impl ThreadView {
                     .gap_1p5()
                     .cursor_pointer()
                     .child(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).size(IconSize::XSmall).color(Color::Muted))
-                    .child(if live { spinner(("thought-spinner", ix), IconSize::XSmall, Color::Muted) } else { Icon::new(IconName::ToolThink).size(IconSize::XSmall).color(Color::Muted).into_any_element() })
+                    .child(if live { spinner(IconSize::XSmall, Color::Muted) } else { Icon::new(IconName::ToolThink).size(IconSize::XSmall).color(Color::Muted).into_any_element() })
                     .child(Label::new(if live { "Thinking" } else { "Thought" }).size(LabelSize::Small).color(Color::Muted))
                     .when(!open, |el| el.child(div().min_w_0().flex_1().child(Label::new(first).size(LabelSize::Small).color(Color::Muted).italic().truncate())))
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle(&key, cx))),
@@ -335,7 +335,7 @@ impl ThreadView {
         let status_icon = if waiting {
             Icon::new(IconName::Warning).size(IconSize::Small).color(Color::Warning).into_any_element()
         } else if running {
-            spinner(SharedString::from(format!("tool-spinner-{id}")), IconSize::Small, Color::Accent)
+            spinner(IconSize::Small, Color::Accent)
         } else if failed {
             Icon::new(IconName::XCircle).size(IconSize::Small).color(Color::Error).into_any_element()
         } else {
@@ -377,10 +377,9 @@ impl ThreadView {
         });
         let step_rows: Vec<AnyElement> = steps
             .iter()
-            .enumerate()
-            .map(|(n, (title, status))| {
+            .map(|(title, status)| {
                 let icon = if is_running(status) {
-                    spinner(SharedString::from(format!("step-spinner-{id}-{n}")), IconSize::XSmall, Color::Accent)
+                    spinner(IconSize::XSmall, Color::Accent)
                 } else if status == "failed" {
                     Icon::new(IconName::XCircle).size(IconSize::XSmall).color(Color::Error).into_any_element()
                 } else {

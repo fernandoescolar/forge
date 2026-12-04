@@ -1,5 +1,5 @@
 diff --git a/crates/git_ui/src/commit_context_menu.rs b/crates/git_ui/src/commit_context_menu.rs
-index f727772..1676574 100644
+index 56807910..b342d55d 100644
 --- a/crates/git_ui/src/commit_context_menu.rs
 +++ b/crates/git_ui/src/commit_context_menu.rs
 @@ -23,6 +23,18 @@ actions!(
@@ -32,7 +32,7 @@ index f727772..1676574 100644
          context_menu
              .context(focus_handle)
              .header(header)
-@@ -154,6 +168,12 @@ pub(crate) fn commit_context_menu(
+@@ -153,6 +167,12 @@ pub(crate) fn commit_context_menu(
                      );
                  })
              })
@@ -46,10 +46,10 @@ index f727772..1676574 100644
                  menu = menu.separator().header("Custom Commands");
  
 diff --git a/crates/git_ui/src/git_ui.rs b/crates/git_ui/src/git_ui.rs
-index e6d29b7..a9856c9 100644
+index 2cbdf4ff..97bd5d4a 100644
 --- a/crates/git_ui/src/git_ui.rs
 +++ b/crates/git_ui/src/git_ui.rs
-@@ -39,6 +39,7 @@ use crate::{
+@@ -38,6 +38,7 @@ use crate::{
  pub mod branch_diff;
  pub mod branch_picker;
  mod commit_context_menu;

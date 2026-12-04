@@ -19,7 +19,7 @@ use dap::adapters::{
 use dap::{DapLocator, DebugRequest, StartDebuggingRequestArguments};
 use futures::{AsyncBufReadExt as _, StreamExt as _, io::BufReader};
 use gpui::{AsyncApp, BackgroundExecutor, SharedString};
-use http_client::github::latest_github_release;
+use github_releases::latest_github_release;
 use language::LanguageName;
 use serde_json::{Value, json};
 use task::{AttachRequest, BuildTaskDefinition, DebugScenario, SpawnInTerminal, TaskTemplate, ZedDebugConfig};

@@ -1,5 +1,5 @@
 diff --git a/crates/debugger_ui/src/debugger_panel.rs b/crates/debugger_ui/src/debugger_panel.rs
-index e980e0a..85669bf 100644
+index 0d12d0f2..f97a6467 100644
 --- a/crates/debugger_ui/src/debugger_panel.rs
 +++ b/crates/debugger_ui/src/debugger_panel.rs
 @@ -1224,7 +1224,7 @@ impl DebugPanel {
@@ -12,10 +12,10 @@ index e980e0a..85669bf 100644
                      })??;
  
 diff --git a/crates/debugger_ui/src/new_process_modal.rs b/crates/debugger_ui/src/new_process_modal.rs
-index 2254f2b..c7ad32c 100644
+index 3f609012..8810bfbf 100644
 --- a/crates/debugger_ui/src/new_process_modal.rs
 +++ b/crates/debugger_ui/src/new_process_modal.rs
-@@ -1068,7 +1068,7 @@ impl DebugDelegate {
+@@ -1064,7 +1064,7 @@ impl DebugDelegate {
                      };
  
                      match path.components().next_back() {
@@ -24,7 +24,7 @@ index 2254f2b..c7ad32c 100644
                              path.push(RelPath::from_unix_str("debug.json").unwrap());
                          }
                          Some(".vscode") => {
-@@ -1165,7 +1165,7 @@ impl DebugDelegate {
+@@ -1161,7 +1161,7 @@ impl DebugDelegate {
                          id: _,
                          directory_in_worktree: dir,
                          id_base: _,
@@ -34,11 +34,11 @@ index 2254f2b..c7ad32c 100644
                  });
  
 diff --git a/crates/paths/src/paths.rs b/crates/paths/src/paths.rs
-index 9c16f1d..7917c9a 100644
+index 0829caa7..3e6a79b8 100644
 --- a/crates/paths/src/paths.rs
 +++ b/crates/paths/src/paths.rs
-@@ -483,9 +483,9 @@ pub fn devcontainer_dir() -> &'static PathBuf {
-     DEVCONTAINER_DIR.get_or_init(|| data_dir().join("devcontainer"))
+@@ -449,9 +449,9 @@ pub fn remote_servers_dir() -> &'static PathBuf {
+     REMOTE_SERVERS_DIR.get_or_init(|| data_dir().join("remote_servers"))
  }
  
 -/// Returns the relative path to a `.zed` folder within a project.
@@ -49,7 +49,7 @@ index 9c16f1d..7917c9a 100644
  }
  
  /// Returns the relative path to a `.vscode` folder within a project.
-@@ -496,14 +496,14 @@ pub fn local_vscode_folder_name() -> &'static str {
+@@ -462,14 +462,14 @@ pub fn local_vscode_folder_name() -> &'static str {
  /// Returns the relative path to a `settings.json` file within a project.
  pub fn local_settings_file_relative_path() -> &'static RelPath {
      static CACHED: LazyLock<&'static RelPath> =
@@ -66,7 +66,7 @@ index 9c16f1d..7917c9a 100644
      *CACHED
  }
  
-@@ -523,10 +523,10 @@ pub fn task_file_name() -> &'static str {
+@@ -489,10 +489,10 @@ pub fn task_file_name() -> &'static str {
  }
  
  /// Returns the relative path to a `debug.json` file within a project.
@@ -80,7 +80,7 @@ index 9c16f1d..7917c9a 100644
  }
  
 diff --git a/crates/ui/src/components/notification/alert_modal.rs b/crates/ui/src/components/notification/alert_modal.rs
-index 0a82a30..3a61ead 100644
+index 0a82a309..3a61eada 100644
 --- a/crates/ui/src/components/notification/alert_modal.rs
 +++ b/crates/ui/src/components/notification/alert_modal.rs
 @@ -216,7 +216,7 @@ impl Component for AlertModal {
@@ -93,10 +93,10 @@ index 0a82a30..3a61ead 100644
                              .child(
                                  v_flex()
 diff --git a/crates/workspace/src/security_modal.rs b/crates/workspace/src/security_modal.rs
-index 1017986..42e0a59 100644
+index 5fc0daba..17566026 100644
 --- a/crates/workspace/src/security_modal.rs
 +++ b/crates/workspace/src/security_modal.rs
-@@ -193,7 +193,7 @@ impl Render for SecurityModal {
+@@ -194,7 +194,7 @@ impl Render for SecurityModal {
                              )
                              .child(
                                  Label::new(

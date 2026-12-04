@@ -973,7 +973,7 @@ impl ThreadView {
                 .py_1()
                 .border_b_1()
                 .border_color(colors.border_variant)
-                .child(if waiting { Icon::new(IconName::Warning).size(IconSize::XSmall).color(Color::Warning).into_any_element() } else { turns::spinner("follow-spinner", IconSize::XSmall, Color::Accent) })
+                .child(if waiting { Icon::new(IconName::Warning).size(IconSize::XSmall).color(Color::Warning).into_any_element() } else { turns::spinner(IconSize::XSmall, Color::Accent) })
                 .child(div().min_w_0().flex_1().child(Label::new(text).size(LabelSize::Small).color(if waiting { Color::Warning } else { Color::Accent }).truncate()))
         });
         let body = match (&terminal, &follow.editor) {
@@ -1319,7 +1319,7 @@ impl ThreadView {
                 .border_1()
                 .border_color(if waiting { status.warning_border } else { colors.border })
                 .bg(if waiting { status.warning_background } else { colors.surface_background })
-                .child(if waiting { Icon::new(IconName::Warning).size(IconSize::Small).color(Color::Warning).into_any_element() } else { turns::spinner("working-spinner", IconSize::Small, Color::Accent) })
+                .child(if waiting { Icon::new(IconName::Warning).size(IconSize::Small).color(Color::Warning).into_any_element() } else { turns::spinner(IconSize::Small, Color::Accent) })
                 .child(div().flex_1().min_w_0().child(label))
                 .child(Label::new(elapsed).size(LabelSize::Small).color(Color::Muted))
                 .child(

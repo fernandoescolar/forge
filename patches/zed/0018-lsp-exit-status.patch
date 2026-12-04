@@ -1,8 +1,8 @@
 diff --git a/crates/lsp/src/lsp.rs b/crates/lsp/src/lsp.rs
-index 2b602d2..60711f9 100644
+index 248c853f..aa630278 100644
 --- a/crates/lsp/src/lsp.rs
 +++ b/crates/lsp/src/lsp.rs
-@@ -1492,6 +1492,14 @@ impl LanguageServer {
+@@ -1494,6 +1494,14 @@ impl LanguageServer {
          self.server.lock().as_ref().map(|child| child.id())
      }
  

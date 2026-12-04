@@ -23,8 +23,8 @@ use anyhow::{Context as _, Result};
 use async_trait::async_trait;
 use futures::AsyncReadExt as _;
 use gpui::{App, AsyncApp};
-use http_client::github::AssetKind;
-use http_client::github_download::download_server_binary;
+use github_releases::AssetKind;
+use github_releases::download_server_binary;
 use language::{LanguageServerName, LspAdapter, LspAdapterDelegate, LspInstaller, Toolchain};
 use lsp::{InitializeParams, IoKind, LanguageServer, LanguageServerBinary, Uri};
 use serde::{Deserialize, Serialize};
@@ -369,7 +369,7 @@ impl LspInstaller for RoslynLspAdapter {
             let destination = container_dir.join(format!("roslyn-{}", version.version));
             if find_server_dll(&destination).is_none() {
                 // A .nupkg is a zip.
-                download_server_binary(&*delegate.http_client(), &version.url, None, &destination, AssetKind::Zip).await?;
+                download_server_binary(&delegate.background_executor(), delegate.http_client(), &version.url, None, &destination, AssetKind::Zip).await?;
                 let logs = container_dir.join("logs");
                 remove_matching(&container_dir, |path| path != destination && path != logs).await;
             }

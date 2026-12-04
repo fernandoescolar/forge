@@ -1,8 +1,8 @@
 diff --git a/crates/editor/src/editor.rs b/crates/editor/src/editor.rs
-index ee77937..90418d9 100644
+index 74dd82b3..cea2af3b 100644
 --- a/crates/editor/src/editor.rs
 +++ b/crates/editor/src/editor.rs
-@@ -41,7 +41,7 @@ mod mouse_context_menu;
+@@ -42,7 +42,7 @@ mod mouse_context_menu;
  pub mod movement;
  mod persistence;
  mod runnables;
@@ -12,7 +12,7 @@ index ee77937..90418d9 100644
  pub mod scroll;
  mod selections_collection;
 diff --git a/crates/editor/src/runnables.rs b/crates/editor/src/runnables.rs
-index 9099c90..f7da6d7 100644
+index 9099c90c..f7da6d77 100644
 --- a/crates/editor/src/runnables.rs
 +++ b/crates/editor/src/runnables.rs
 @@ -139,6 +139,16 @@ pub struct RunIndicatorStatus(

@@ -1,0 +1,19 @@
+diff --git a/crates/workspace/src/status_bar.rs b/crates/workspace/src/status_bar.rs
+index 3d95d1ef..b9b30d84 100644
+--- a/crates/workspace/src/status_bar.rs
++++ b/crates/workspace/src/status_bar.rs
+@@ -370,6 +370,14 @@ impl StatusBar {
+             .find_map(|item| item.to_any().downcast().ok())
+     }
+ 
++    /// Removes every item of type `T` (an application replacing Zed's panel buttons).
++    pub fn remove_items_of_type<T: StatusItemView>(&mut self, cx: &mut Context<Self>) {
++        let is_t = |item: &Box<dyn StatusItemViewHandle>| item.to_any().downcast::<T>().is_ok();
++        self.left_items.retain(|item| !is_t(item));
++        self.right_items.retain(|item| !is_t(item));
++        cx.notify();
++    }
++
+     pub fn add_right_item<T>(
+         &mut self,
+         item: Entity<T>,

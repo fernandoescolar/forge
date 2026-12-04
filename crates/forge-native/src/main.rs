@@ -24,6 +24,7 @@ mod debug_console;
 mod open_editors;
 mod prompts;
 mod remote;
+mod previews;
 mod problems;
 mod statusbar;
 mod theme;
@@ -215,6 +216,11 @@ fn main() {
         outline::init(cx);
         markdown_preview::init(cx);
         svg_preview::init(cx);
+        tabular_data_preview::init(cx);
+        call_hierarchy::init(cx);
+        project_bookmarks::init(cx);
+        keymap_editor::init(cx);
+        previews::init(cx);
         image_viewer::init(cx);
         forge_extension_host::init(cx);
         forge_agents::init(cx);
@@ -446,7 +452,6 @@ fn default_keymap() -> String {
         ("\"zed::Minimize\"", "\"forge::Minimize\""),
         ("\"zed::ToggleFullScreen\"", "\"forge::ToggleFullScreen\""),
         ("\"zed::OpenSettingsFile\"", "\"forge::OpenSettingsFile\""),
-        ("\"zed::OpenKeymap\"", "\"forge::OpenKeymapFile\""),
     ];
     OWN_ACTIONS.iter().fold(settings::default_keymap().into_owned(), |keymap, (zed, forge)| keymap.replace(zed, forge))
 }
@@ -492,6 +497,16 @@ fn bind_forge_keys(cx: &mut App) {
     }
     // After the code actions: in a .http file ⌘↩ sends the request.
     forge_http::bind_keys(cx);
+    // Bookmarks, as in Visual Studio (Zed's keymap has none; its ⌘K ⌘P and ⌘K ⌘W are taken).
+    {
+        use editor::actions as ed;
+        cx.bind_keys([
+            forge_ui::key_binding("secondary-k secondary-k", ed::ToggleBookmark, Some("Editor && mode == full"), cx),
+            forge_ui::key_binding("secondary-k secondary-n", ed::GoToNextBookmark, Some("Editor && mode == full"), cx),
+            forge_ui::key_binding("secondary-k secondary-shift-n", ed::GoToPreviousBookmark, Some("Editor && mode == full"), cx),
+            forge_ui::key_binding("secondary-k secondary-shift-k", project_bookmarks::ToggleProjectBookmarks, Some("Workspace"), cx),
+        ]);
+    }
 }
 
 /// Mirrors Zed's `initialize_panels`, restricted to the panels Forge ships.

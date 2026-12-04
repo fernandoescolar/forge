@@ -129,9 +129,7 @@ pub fn install(workspace: &mut Workspace, entries: Vec<DockEntry>, extension_hos
     let bottom = make(DockPosition::Bottom, false, cx);
     let right = make(DockPosition::Right, false, cx);
     workspace.status_bar().update(cx, |bar, cx| {
-        while let Some(ix) = bar.position_of_item::<PanelButtons>() {
-            bar.remove_item_at(ix, cx);
-        }
+        bar.remove_items_of_type::<PanelButtons>(cx);
         bar.add_left_item(bottom, window, cx);
     });
     workspace.set_edge_item(DockPosition::Left, Some(left.into()), cx);

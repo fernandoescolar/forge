@@ -1,4 +1,5 @@
 diff --git a/crates/workspace/src/dock.rs b/crates/workspace/src/dock.rs
+index f6b96ada..98daee9f 100644
 --- a/crates/workspace/src/dock.rs
 +++ b/crates/workspace/src/dock.rs
 @@ -8,7 +8,7 @@ use client::proto;
@@ -10,7 +11,7 @@ diff --git a/crates/workspace/src/dock.rs b/crates/workspace/src/dock.rs
      Focusable, IntoElement, KeyContext, MouseButton, MouseDownEvent, MouseUpEvent, ParentElement,
      Render, SharedString, StyleRefinement, Styled, Subscription, WeakEntity, Window, deferred, div,
      px,
-@@ -280,12 +280,28 @@ impl From<&dyn PanelHandle> for AnyView {
+@@ -272,12 +272,28 @@ impl From<&dyn PanelHandle> for AnyView {
  
  /// A container with a fixed [`DockPosition`] adjacent to a certain widown edge.
  /// Can contain multiple panels and show/hide itself with all contents.
@@ -39,7 +40,7 @@ diff --git a/crates/workspace/src/dock.rs b/crates/workspace/src/dock.rs
      focus_handle: FocusHandle,
      restoration: DockRestoreState,
      zoom_layer_open: bool,
-@@ -451,6 +467,8 @@ impl Dock {
+@@ -443,6 +459,8 @@ impl Dock {
                  workspace: workspace.downgrade(),
                  panel_entries: Default::default(),
                  active_panel_index: None,
@@ -48,7 +49,7 @@ diff --git a/crates/workspace/src/dock.rs b/crates/workspace/src/dock.rs
                  is_open: false,
                  focus_handle: focus_handle.clone(),
                  _subscriptions: [focus_subscription, zoom_subscription],
-@@ -583,14 +601,111 @@ impl Dock {
+@@ -575,14 +593,111 @@ impl Dock {
      fn set_open_internal(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
          if open != self.is_open {
              self.is_open = open;
@@ -162,7 +163,7 @@ diff --git a/crates/workspace/src/dock.rs b/crates/workspace/src/dock.rs
      pub fn set_panel_zoomed(
          &mut self,
          panel: &AnyView,
-@@ -947,13 +1062,27 @@ impl Dock {
+@@ -933,13 +1048,27 @@ impl Dock {
          cx: &mut Context<Self>,
      ) {
          if Some(panel_ix) != self.active_panel_index {
@@ -194,7 +195,7 @@ diff --git a/crates/workspace/src/dock.rs b/crates/workspace/src/dock.rs
              }
  
              cx.notify();
-@@ -1276,6 +1405,7 @@ impl Dock {
+@@ -1262,6 +1391,7 @@ impl Dock {
  impl Render for Dock {
      fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
          let dispatch_context = Self::dispatch_context(cx);
@@ -202,7 +203,7 @@ diff --git a/crates/workspace/src/dock.rs b/crates/workspace/src/dock.rs
          if let Some(entry) = self.visible_entry() {
              let position = self.position;
              let create_resize_handle = || {
-@@ -1357,19 +1487,89 @@ impl Render for Dock {
+@@ -1343,19 +1473,89 @@ impl Render for Dock {
                      DockPosition::Right => this.border_l_1(),
                      DockPosition::Bottom => this.border_t_1(),
                  })

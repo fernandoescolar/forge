@@ -1,7 +1,8 @@
 diff --git a/crates/editor/src/element.rs b/crates/editor/src/element.rs
+index a2c39193..4c3c1a45 100644
 --- a/crates/editor/src/element.rs
 +++ b/crates/editor/src/element.rs
-@@ -3502,18 +3502,22 @@ impl EditorElement {
+@@ -3507,18 +3507,22 @@ impl EditorElement {
          };
  
          // Discover the element's content height, then round up to the nearest multiple of line height.

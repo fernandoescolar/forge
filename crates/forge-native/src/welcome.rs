@@ -222,7 +222,7 @@ fn sections() -> Vec<(&'static str, Vec<Entry>)> {
                 entry(IconName::Sparkle, "Select Theme…", zed_actions::theme_selector::Toggle::default()),
                 entry(IconName::Notepad, "Colour Palettes…", menus::OpenPalettesFolder),
                 entry(IconName::Settings, "Settings", crate::settings_view::OpenSettings),
-                entry(IconName::Keyboard, "Key Bindings", menus::OpenKeymapFile),
+                entry(IconName::Keyboard, "Key Bindings", zed_actions::OpenKeymap),
             ],
         ),
         ("Learn", vec![entry(IconName::Book, "Forge Guide", menus::OpenGuide)]),

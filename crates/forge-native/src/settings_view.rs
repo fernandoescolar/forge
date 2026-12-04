@@ -95,7 +95,7 @@ const CORE_PAGES: &[(&str, &str, &[&str])] = &[
     ("languages", "Languages", &[
         "enable_language_server", "language_servers", "formatter", "prettier", "code_actions_on_format", "diagnostics", "diagnostics_max_severity",
         "lsp_highlight_debounce", "semantic_tokens", "document_folding_ranges", "document_symbols", "lsp_document_links", "lsp_results_location",
-        "global_lsp_settings", "language_detection", "load_direnv", "languages", "lsp", "node",
+        "global_lsp_settings", "call_hierarchy", "language_detection", "load_direnv", "languages", "lsp", "node",
     ]),
     ("terminal", "Terminal", &["terminal"]),
     ("git", "Git", &["git", "git_panel", "git_hosting_providers"]),
@@ -112,7 +112,7 @@ const HIDDEN: &[&str] = &[
     "dev_container_connections", "read_ssh_config", "use_podman", "dev_container_use_buildkit", "jupyter", "repl", "journal", "session", "instrumentation",
     "auto_install_extensions", "auto_update_extensions", "granted_extension_capabilities", "experimental.theme_overrides", "theme_overrides",
     "unstable.ui_density", "log", "proxy", "cli_default_open_behavior", "default_open_behavior", "on_new_window", "accessible_mode", "fullscreen_mode",
-    "window_decorations", "modeline_lines", "call_hierarchy", "git_commit_buffer_font_size", "line_indicator_format", "ui_font_fallbacks",
+    "window_decorations", "modeline_lines", "git_commit_buffer_font_size", "line_indicator_format", "ui_font_fallbacks",
     "ui_font_features", "buffer_font_fallbacks", "buffer_font_features", "command_aliases", "whitespace_map", "cursor_animation", "completion_menu_scrollbar",
     "completion_detail_alignment", "completion_menu_item_kind", "minimum_split_diff_width", "lsp_highlight_debounce", "go_to_definition_scroll_strategy",
 ];

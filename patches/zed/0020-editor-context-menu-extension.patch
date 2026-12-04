@@ -1,7 +1,8 @@
 diff --git a/crates/editor/src/editor.rs b/crates/editor/src/editor.rs
+index cea2af3b..fb047dd0 100644
 --- a/crates/editor/src/editor.rs
 +++ b/crates/editor/src/editor.rs
-@@ -127,6 +127,7 @@
+@@ -128,6 +128,7 @@ pub use items::MAX_TAB_TITLE_LEN;
  pub use linked_editing_ranges::LinkedEdits;
  pub use lsp::CompletionContext;
  pub use lsp_ext::lsp_tasks;
@@ -10,9 +11,10 @@ diff --git a/crates/editor/src/editor.rs b/crates/editor/src/editor.rs
      Anchor, AnchorRangeExt, BufferOffset, ExcerptRange, MBTextSummary, MultiBuffer,
      MultiBufferOffset, MultiBufferOffsetUtf16, MultiBufferSnapshot, PathKey, RowInfo, ToOffset,
 diff --git a/crates/editor/src/mouse_context_menu.rs b/crates/editor/src/mouse_context_menu.rs
+index fbd7e5e0..32fab80e 100644
 --- a/crates/editor/src/mouse_context_menu.rs
 +++ b/crates/editor/src/mouse_context_menu.rs
-@@ -30,6 +30,15 @@
+@@ -30,6 +30,15 @@ pub enum MenuPosition {
      },
  }
  
@@ -28,7 +30,7 @@ diff --git a/crates/editor/src/mouse_context_menu.rs b/crates/editor/src/mouse_c
  pub struct MouseContextMenu {
      pub(crate) position: MenuPosition,
      pub(crate) context_menu: Entity<ui::ContextMenu>,
-@@ -243,7 +252,9 @@
+@@ -243,7 +252,9 @@ pub fn deploy_context_menu(
                      .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"))
              });
  
@@ -39,7 +41,7 @@ diff --git a/crates/editor/src/mouse_context_menu.rs b/crates/editor/src/mouse_c
              let builder = menu
                  .on_blur_subscription(Subscription::new(|| {}))
                  .when(run_to_cursor, |builder| {
-@@ -325,7 +336,11 @@
+@@ -325,7 +336,11 @@ pub fn deploy_context_menu(
                      !has_git_repo,
                      "View File History",
                      Box::new(git::FileHistory),
@@ -52,10 +54,11 @@ diff --git a/crates/editor/src/mouse_context_menu.rs b/crates/editor/src/mouse_c
              match focus {
                  Some(focus) => builder.context(focus),
                  None => builder,
-@@ -418,6 +433,31 @@
+@@ -417,6 +432,31 @@ mod tests {
+         cx.editor(|editor, _window, _app| assert!(editor.mouse_context_menu.is_some()));
      }
  
-     #[gpui::test]
++    #[gpui::test]
 +    async fn test_mouse_context_menu_extension_adds_entries(cx: &mut gpui::TestAppContext) {
 +        init_test(cx, |_| {});
 +
@@ -80,7 +83,6 @@ diff --git a/crates/editor/src/mouse_context_menu.rs b/crates/editor/src/mouse_c
 +        assert!(extended.load(std::sync::atomic::Ordering::SeqCst));
 +    }
 +
-+    #[gpui::test]
+     #[gpui::test]
      async fn test_mouse_context_menu_at_pixel_snapped_scroll_position(
          cx: &mut gpui::TestAppContext,
-     ) {
