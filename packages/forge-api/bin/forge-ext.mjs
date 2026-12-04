@@ -161,6 +161,8 @@ function publish(packed) {
   const entry = indexEntry(packed, repo);
   if (dryRun) {
     console.log(JSON.stringify(entry, null, 2));
+    // On stderr, so the entry on stdout can still be piped.
+    if (!repo) console.error('\nwarning: package.json has no GitHub `repository`, so this entry can\'t be published: its URL says OWNER/REPO and the registry requires `repository`. Add one, e.g. "repository": "https://github.com/<owner>/<name>".');
     return;
   }
   if (!repo) fail('package.json needs a GitHub `repository` to publish from: its releases hold the packages');

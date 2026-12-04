@@ -13,3 +13,6 @@ __pycache__/
 /vendor
 /.idea
 /docs/videos
+
+# Extension packages (forge-ext pack)
+*.forgeext
