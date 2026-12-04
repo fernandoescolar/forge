@@ -20,10 +20,12 @@ http_client = { path = "../../vendor/zed/crates/http_client" }
 language = { path = "../../vendor/zed/crates/language" }
 log = "0.4"
 multi_buffer = { path = "../../vendor/zed/crates/multi_buffer" }
+regex = "1.5"
 schemars = "1.0"
 serde.workspace = true
 serde_json.workspace = true
 serde_json_lenient = "0.2"
+serde_yaml = { package = "serde_yaml_ng", version = "0.10" }
 sha2 = "0.10"
 uuid.workspace = true
 workspace = { path = "../../vendor/zed/crates/workspace" }

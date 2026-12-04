@@ -8,6 +8,7 @@ description = ".NET in Forge: solution explorer, NuGet package manager and proje
 
 [dependencies]
 forge-host = { path = "../forge-host" }
+forge-http = { path = "../forge-http" }
 anyhow.workspace = true
 base64 = "0.22"
 collections = { path = "../../vendor/zed/crates/collections" }

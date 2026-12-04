@@ -103,6 +103,10 @@ impl SolutionExplorer {
                     let runnable = project.as_ref().is_some_and(|p| p.is_runnable());
                     let testable = project.as_ref().is_some_and(|p| p.is_test_project());
                     let uses_ef = project.as_ref().is_some_and(super::tools::uses_ef);
+                    let web_project = project
+                        .as_ref()
+                        .filter(|p| p.sdk.as_deref().is_some_and(|sdk| sdk.contains("Microsoft.NET.Sdk.Web")) || p.framework_references.iter().any(|f| f == "Microsoft.AspNetCore.App"))
+                        .map(|p| p.path.clone());
                     let menu = build_entries(menu)
                         .when(runnable, |menu| menu.action("Run", Box::new(Run)).action("Watch", Box::new(Watch)))
                         .when(testable, |menu| menu.action("Test", Box::new(Test)))
@@ -117,6 +121,7 @@ impl SolutionExplorer {
                         .action("Manage NuGet Packages…", Box::new(ManagePackages))
                         .action("Manage User Secrets", Box::new(ManageUserSecrets))
                         .when(!is_fsharp, |menu| menu.action(usings_label.clone(), Box::new(MoveUsingsToGlobalUsings)))
+                        .when_some(web_project, |menu, project| menu.action("Generate .http File", Box::new(forge_http::generate::GenerateFromAspNetCore { project: Some(project) })))
                         .when(uses_ef, |menu| {
                             menu.separator()
                                 .action("Add Migration…", Box::new(AddMigration))

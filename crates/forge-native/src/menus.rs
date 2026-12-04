@@ -940,6 +940,9 @@ fn tools_menu(platform: MenuPlatform, state: &MenuState, extensions: &ExtensionE
             MenuItem::action("Request History…", forge_http::RequestHistory),
             MenuItem::action("Environment…", forge_http::SelectEnvironment),
             MenuItem::action("Clear Cookies", forge_http::ClearCookies),
+            MenuItem::separator(),
+            MenuItem::action("Generate from OpenAPI…", forge_http::generate::GenerateFromOpenApi),
+            MenuItem::action("Generate from ASP.NET Core Project…", forge_http::generate::GenerateFromAspNetCore::default()),
         ])),
         MenuItem::action("Dependencies…", forge_deps::OpenDependencies),
     ];

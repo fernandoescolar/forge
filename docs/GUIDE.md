@@ -390,6 +390,22 @@ In a `.http` (or `.rest`) file, click the run button next to a request, or put t
 
 The response tab shows the status, time, size and headers, then the body (formatted when it is JSON). The body shows as it arrives, so slow and streaming responses (server-sent events, long downloads) fill in as they go. Forge keeps the first 8 MB of a body; a longer one is written to a file as it arrives, and the tab shows its beginning and where the whole of it is. A binary body (an image, a PDF, a zip) is saved to a file, and Forge offers to open it. Each `.http` file has one response tab, reused by every request you send from it; sending another request, or Terminal › *Cancel HTTP Request*, stops the one still running. Terminal › *HTTP Request History…* lists the requests you sent lately, from any file, to send one again.
 
+**Generating requests.** Tools › HTTP Requests › *Generate from OpenAPI…* writes a `.http` file with a request for each operation of an OpenAPI 3 or Swagger 2 document, in JSON or YAML, from a file or a URL (`https://…/swagger/v1/swagger.json`). The file goes next to the document, or at the root of the workspace when it came from a URL.
+
+- The first server becomes `@baseUrl`.
+- Each request is named after its `operationId`.
+- Path parameters and required query parameters become variables declared at the top, with an example value.
+- A JSON body comes from the operation's example, or is built from its schema.
+- Bearer and API-key security add their header with a `{{token}}` or `{{apiKey}}` variable to fill in.
+
+*Generate from ASP.NET Core Project…* (or *Generate .http File* in a web project's context menu in the Solution Explorer) does the same from the project's sources, as `<Project>.http` next to the project file.
+
+- It finds minimal APIs (`app.MapGet("/todos/{id}", …)` and the other `Map…` methods, with the prefixes of their `MapGroup`s) and controller actions (`[Route("api/[controller]")]`, `[HttpPost("{id}")]`…).
+- The base URL is the first `applicationUrl` of `launchSettings.json`.
+- A request that takes a body (`[FromBody] Todo`, or a handler's parameter of a type the project declares) gets a JSON skeleton of that type's properties.
+
+When the file exists, Forge asks before replacing it.
+
 ## Database Explorer
 
 The **Databases** panel (View › Panels › Databases; an extension that comes with Forge) browses SQL Server, PostgreSQL, MySQL, MariaDB, SQLite, MongoDB and Redis databases. Click **+** to add a connection: pick the database, then the server, user and password (kept in the macOS keychain if you leave *Save password* on), or the SQLite file. A MongoDB connection can also be a connection string (`mongodb+srv://…`, as Atlas gives it), and a Redis one a URL (`redis://…`, `rediss://…`) or **Sentinel** (the sentinels, the master's name and their password): Forge connects to the master they name, and finds it again after a failover. Connection strings and passwords stay in the keychain. *Test* tries it first.

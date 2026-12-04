@@ -5,6 +5,7 @@
 
 mod agent_tools;
 pub mod cookies;
+pub mod generate;
 pub mod history;
 pub mod parse;
 pub mod request;
@@ -77,6 +78,7 @@ pub fn init(cx: &mut App) {
         workspace.register_action(|ws, _: &CancelRequest, _, cx| cancel_request(ws, cx));
         workspace.register_action(|ws, _: &RequestHistory, window, cx| history::pick(ws, window, cx));
         workspace.register_action(|ws, _: &ClearCookies, _, cx| clear_cookies(ws, cx));
+        generate::register(workspace);
     })
     .detach();
 }
