@@ -3155,6 +3155,44 @@ mod tests {
         wait_for(cx, &thread, "the turn to end", |t| t.status() == Status::Ready).await;
     }
 
+    /// A page the agent asks the user to open (an MCP server's sign-in): opened in the
+    /// browser when the user says so, and done when the agent says it is.
+    #[gpui::test]
+    async fn opens_the_pages_the_agent_asks_for(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let tmp = tempfile::tempdir().unwrap();
+        let mut agent = mock_auth_agent(&tmp.path().join("unused"));
+        agent.env.retain(|(key, _)| key != "MOCK_REQUIRE_AUTH");
+        agent.cwd = Some(tmp.path().to_path_buf());
+        // Even when every tool call is allowed, the user decides.
+        let config = crate::config::AgentsConfig { agent_ignore_files: crate::config::default_agent_ignore_files(), instructions_files: crate::config::default_instructions_files(), agents: vec![agent], review_writes: false, verify_changes: false, mcp_servers: vec![], tool_timeout_seconds: None,default_agent: None, permissions: crate::permissions::Permissions { mode: crate::permissions::PermissionMode::SuperUser, ..Default::default() } };
+        let (thread, view, mut cx) = thread_tab(config, tmp.path().join("history"), cx).await;
+        let cx = &mut cx;
+        thread.update_in(cx, |t, window, cx| t.ask("sign in https://auth.example/oauth?state=1".into(), window, cx));
+        wait_for(cx, &thread, "the page to open", |t| t.entries.iter().any(|e| matches!(e, Entry::Permission { resolved: None, .. }))).await;
+        let (request, title, options) = thread.read_with(cx, |t, _| {
+            t.entries.iter().find_map(|e| match e {
+                Entry::Permission { request_id, title, options, .. } => Some((request_id.clone(), title.clone(), options.iter().map(|o| o.name.clone()).collect::<Vec<_>>())),
+                _ => None,
+            })
+        }).unwrap();
+        assert_eq!(title, "Authenticate with MCP server mock (auth.example)");
+        assert_eq!(options, ["Open in the browser", "Not now"]);
+        draw(&view, cx);
+        thread.update(cx, |t, cx| t.answer_permission(request, Some((acp_client::ELICITATION_ACCEPT.into(), "Open in the browser".into())), cx));
+        assert_eq!(cx.opened_url().as_deref(), Some("https://auth.example/oauth?state=1"));
+        wait_for(cx, &thread, "the agent to finish", |t| t.status() == Status::Ready).await;
+        let (resolved, answered) = thread.read_with(cx, |t, cx| {
+            let resolved = t.entries.iter().find_map(|e| match e {
+                Entry::Permission { resolved, .. } => resolved.clone(),
+                _ => None,
+            });
+            (resolved, t.entries.iter().any(|e| matches!(e, Entry::Agent(md) if md.read(cx).source().contains("Elicitation: accept"))))
+        });
+        assert_eq!(resolved.as_deref(), Some("Done"));
+        assert!(answered);
+    }
+
     /// A permission request whose turn is cancelled closes too: the agent stopped waiting.
     #[gpui::test]
     async fn cancelling_resolves_the_permission_request(cx: &mut TestAppContext) {

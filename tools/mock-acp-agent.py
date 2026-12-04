@@ -7,6 +7,8 @@ Prompts it understands:
   edit <path> <text>   -> fs/write_text_file straight away (the client may review it)
   read <path> [line]   -> a read tool call with its location, then fs/read_text_file
   run <shell command>  -> session/request_permission, then terminal/create + wait + output
+  sign in <url>        -> elicitation/create (URL mode, like an MCP server's OAuth), then
+                          elicitation/complete once accepted; replies with the action
   tools                -> the tools it listed on the session's HTTP MCP servers (MOCK_MCP=1)
   anything else        -> echoed back as an agent_message_chunk
 
@@ -188,6 +190,13 @@ def prompt(sid, text):
     if text.strip() == "tools":
         tools = sessions[sid].get("tools", [])
         say(sid, f"{len(tools)} MCP tools: {', '.join(tools[:5])}")
+        return "end_turn"
+    if text.startswith("sign in "):
+        eid = str(uuid.uuid4())
+        result = call("elicitation/create", {"mode": "url", "sessionId": sid, "message": "Authenticate with MCP server mock", "url": text[8:], "elicitationId": eid})
+        if result.get("action") == "accept":
+            notify("elicitation/complete", {"elicitationId": eid})
+        say(sid, f"Elicitation: {result.get('action')}")
         return "end_turn"
     words = text.split(" ", 2)
     if words[0] == "run" and len(text) > 4:

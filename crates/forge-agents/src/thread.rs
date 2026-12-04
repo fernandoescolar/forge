@@ -12,7 +12,7 @@ use crate::{
     project_fs::{ApprovedEdits, ProjectFs, ReviewDecision, ReviewPolicy, WriteRecord, WriteReview},
     terminals::{TerminalRegistry, ZedTerminals, spawn_interactive},
 };
-use acp_client::{AcpRuntime, PROTOCOL_VERSION};
+use acp_client::{AcpRuntime, ELICITATION_ACCEPT, ELICITATION_META, PROTOCOL_VERSION};
 use futures::{
     StreamExt as _,
     channel::{mpsc, oneshot},
@@ -394,6 +394,8 @@ pub struct Thread {
     accepts_images: bool,
     /// MCP servers (ACP JSON) passed to every session.
     mcp_servers: Vec<Value>,
+    /// The configured MCP servers that can't be offered, and why.
+    mcp_problems: Vec<String>,
     /// How long the agent waits for Forge's tools (`AgentsConfig::tool_timeout_seconds`).
     tool_timeout_seconds: Option<u64>,
     /// This thread's place on Forge's own MCP server (`forge_mcp`), for agents that take
@@ -404,6 +406,9 @@ pub struct Thread {
     host_port: Arc<std::sync::Mutex<Option<u16>>>,
     /// Permission requests to run `git commit` or `git push`, and what Forge offers instead.
     git_redirects: HashMap<String, GitRedirect>,
+    /// Pages the agent asked the user to open (an MCP server's sign-in), by permission
+    /// request id: the URL and the elicitation id.
+    elicitations: HashMap<String, (String, String)>,
     /// The session got Forge's tools.
     forge_tools: bool,
     /// Already told the user the agent isn't signed in (once per connection).
@@ -562,7 +567,9 @@ impl Thread {
         })
         .detach();
 
-        let mcp_servers: Vec<Value> = config.as_ref().map(|c| c.mcp_servers.iter().map(|m| m.to_acp()).collect()).unwrap_or_default();
+        let (mcp_servers, mcp_problems): (Vec<_>, Vec<_>) = config.as_ref().map(|c| c.mcp_servers.iter().map(|m| m.to_acp()).collect::<Vec<_>>()).unwrap_or_default().into_iter().partition(Result::is_ok);
+        let mcp_servers: Vec<Value> = mcp_servers.into_iter().filter_map(Result::ok).collect();
+        let mcp_problems: Vec<String> = mcp_problems.into_iter().filter_map(Result::err).collect();
         let agents = config.as_ref().map(|c| c.agents.clone()).unwrap_or_default();
         Self {
             runtime,
@@ -602,10 +609,12 @@ impl Thread {
             embedded_context: false,
             accepts_images: false,
             mcp_servers,
+            mcp_problems,
             tool_timeout_seconds: config.as_ref().and_then(|c| c.tool_timeout_seconds),
             forge_mcp,
             host_port: Default::default(),
             git_redirects: HashMap::new(),
+            elicitations: HashMap::new(),
             forge_tools: false,
             warned_auth: false,
             auth_methods: vec![],
@@ -912,6 +921,8 @@ impl Thread {
                         Some(port) if is_remote => forge_url.as_deref().map(|url| crate::forge_mcp::acp_server(&crate::forge_mcp::url_on_port(url, port))),
                         _ => forge_server,
                     };
+                    // Remote servers only for agents that take their transport.
+                    mcp.retain(|server| mcp_supported(server, &init));
                     if let (Some(server), true) = (forge_server, init.pointer("/agentCapabilities/mcpCapabilities/http").and_then(Value::as_bool).unwrap_or(false)) {
                         mcp.push(server);
                     }
@@ -957,6 +968,15 @@ impl Thread {
                             (true, _) => this.system(format!("Resumed the session with {name}."), Color::Success),
                             (false, true) => this.system(format!("{name} can't resume that session; started a new one (the conversation above is for reference only)."), Color::Warning),
                             (false, false) => this.system(format!("Connected to {name}."), Color::Success),
+                        }
+                        let unsupported: Vec<String> = this
+                            .mcp_servers
+                            .iter()
+                            .filter(|s| !mcp_supported(s, &init))
+                            .map(|s| format!("MCP server \"{}\": {name} doesn't take {} servers.", s["name"].as_str().unwrap_or_default(), s["type"].as_str().unwrap_or_default().to_uppercase()))
+                            .collect();
+                        for problem in this.mcp_problems.clone().into_iter().chain(unsupported) {
+                            this.system(problem, Color::Warning);
                         }
                         if this.forge_tools && !resumed && !other_shell_hooks.is_empty() {
                             this.system(
@@ -1376,6 +1396,32 @@ impl Thread {
                 // Hidden sessions only answer questions: nothing to ask the user about.
                 self.answer_permission(request_id, None, cx);
             }
+            AgentEvent::PermissionRequested { agent_id, request_id, params } if ours(&agent_id) && params.pointer(&format!("/_meta/{ELICITATION_META}/url")).is_some() => {
+                // A page to open (an MCP server's sign-in): no policy answers it for the user.
+                self.flush_typing(window, cx);
+                let meta = &params["_meta"][ELICITATION_META];
+                let url = meta["url"].as_str().unwrap_or_default().to_string();
+                let elicitation_id = meta["elicitationId"].as_str().unwrap_or_default().to_string();
+                let title = format!("{} ({})", params.pointer("/toolCall/title").and_then(Value::as_str).unwrap_or("The agent asks you to open a page"), url_host(&url));
+                let options = params
+                    .get("options")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|o| {
+                        let kind = o.get("kind")?.as_str()?.to_string();
+                        Some(PermissionOption { id: o.get("optionId")?.as_str()?.to_string(), name: o.get("name")?.as_str()?.to_string(), allow: kind.starts_with("allow"), kind })
+                    })
+                    .collect();
+                let tool_call_id = params.pointer("/toolCall/toolCallId").and_then(Value::as_str).map(str::to_string);
+                self.elicitations.insert(request_id.clone(), (url, elicitation_id));
+                self.entries.push(Entry::Permission { request_id, tool_call_id, title, options, resolved: None, diffs: vec![] });
+                self.changed(cx);
+            }
+            AgentEvent::Notification { agent_id, method, params } if ours(&agent_id) && method == "elicitation/complete" => {
+                let id = params.get("elicitationId").and_then(Value::as_str).unwrap_or_default();
+                self.finish_elicitation(id, cx);
+            }
             AgentEvent::PermissionRequested { agent_id, request_id, params } if ours(&agent_id) => {
                 // Its tool call may still wait behind text being typed.
                 self.flush_typing(window, cx);
@@ -1703,6 +1749,20 @@ fn same_text(a: &str, b: &str) -> bool {
 
 /// The agent's plan for this turn: updated where it is, so the entries after it keep their
 /// places (cards waiting on the user are found by them); a new turn gets a plan of its own.
+/// Whether the agent `init` describes takes the MCP server `server` (remote ones need
+/// `mcpCapabilities.http` or `.sse`; local ones every agent takes).
+fn mcp_supported(server: &Value, init: &Value) -> bool {
+    match server.get("type").and_then(Value::as_str) {
+        Some(transport @ ("http" | "sse")) => init.pointer(&format!("/agentCapabilities/mcpCapabilities/{transport}")).and_then(Value::as_bool).unwrap_or(false),
+        _ => true,
+    }
+}
+
+/// The host of `url`, to say where a page leads (the whole URL if it has none).
+fn url_host(url: &str) -> &str {
+    url.split_once("://").map_or(url, |(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or(rest))
+}
+
 fn set_plan(entries: &mut Vec<Entry>, items: Vec<(String, String)>) {
     let turn_start = entries.iter().rposition(|e| matches!(e, Entry::User(..))).map_or(0, |ix| ix + 1);
     match entries[turn_start..].iter().position(|e| matches!(e, Entry::Plan(_))) {

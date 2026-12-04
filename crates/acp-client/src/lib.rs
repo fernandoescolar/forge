@@ -23,6 +23,11 @@ use tracing::{info, warn};
 use uuid::Uuid;
 
 pub const PROTOCOL_VERSION: u32 = 1;
+
+/// The `_meta` key of a permission request that is a URL elicitation: `{url, elicitationId}`.
+pub const ELICITATION_META: &str = "forgeElicitation";
+/// The option of such a request that opens the URL.
+pub const ELICITATION_ACCEPT: &str = "accept";
 /// Prompts may legitimately run for a long time (the agent is doing real work).
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 const PERMISSION_TIMEOUT: Duration = Duration::from_secs(30 * 60);
@@ -120,13 +125,44 @@ impl AcpHandler {
     }
 
     async fn request_permission(&self, params: Value) -> Result<Value, RpcError> {
+        Ok(json!({ "outcome": self.ask(params).await }))
+    }
+
+    /// An elicitation (ACP `elicitation/create`). Only URL ones are advertised (an MCP
+    /// server's OAuth sign-in): asked as a permission request whose `_meta` carries
+    /// [`ELICITATION_META`] (`url`, `elicitationId`), where "accept" means the user opened
+    /// the URL. The agent says when it's done with `elicitation/complete`.
+    async fn create_elicitation(&self, params: Value) -> Result<Value, RpcError> {
+        let (Some("url"), Some(url)) = (params.get("mode").and_then(Value::as_str), params.get("url").and_then(Value::as_str)) else {
+            return Ok(json!({ "action": "decline" }));
+        };
+        let message = params.get("message").and_then(Value::as_str).unwrap_or("The agent asks you to open a page");
+        let ask = json!({
+            "sessionId": params.get("sessionId"),
+            "toolCall": { "toolCallId": params.get("toolCallId"), "title": message },
+            "options": [
+                { "optionId": ELICITATION_ACCEPT, "name": "Open in the browser", "kind": "allow_once" },
+                { "optionId": "decline", "name": "Not now", "kind": "reject_once" },
+            ],
+            "_meta": { (ELICITATION_META): { "url": url, "elicitationId": params.get("elicitationId") } },
+        });
+        let action = match self.ask(ask).await {
+            PermissionOutcome::Selected { option_id } if option_id == ELICITATION_ACCEPT => "accept",
+            PermissionOutcome::Selected { .. } => "decline",
+            PermissionOutcome::Cancelled => "cancel",
+        };
+        Ok(json!({ "action": action }))
+    }
+
+    /// Asks the user (a `PermissionRequested` event) and waits for the answer.
+    async fn ask(&self, params: Value) -> PermissionOutcome {
         let request_id = Uuid::new_v4().to_string();
         let key = (self.agent_id.clone(), request_id.clone());
         let (tx, rx) = oneshot::channel();
         let session = params.get("sessionId").and_then(Value::as_str).map(str::to_string);
         self.permissions.insert(key.clone(), (session, tx));
         let _ = self.events.send(IdeEvent::Agent(AgentEvent::PermissionRequested { agent_id: self.agent_id.clone(), request_id: request_id.clone(), params }));
-        let outcome = match tokio::time::timeout(PERMISSION_TIMEOUT, rx).await {
+        match tokio::time::timeout(PERMISSION_TIMEOUT, rx).await {
             Ok(Ok(outcome)) => outcome,
             // Cancelled with the turn (`cancel` said so already), or the agent stopped.
             Ok(Err(_)) => PermissionOutcome::Cancelled,
@@ -136,8 +172,7 @@ impl AcpHandler {
                 let _ = self.events.send(IdeEvent::Agent(AgentEvent::PermissionClosed { agent_id: self.agent_id.clone(), request_id, reason }));
                 PermissionOutcome::Cancelled
             }
-        };
-        Ok(json!({ "outcome": outcome }))
+        }
     }
 }
 
@@ -148,6 +183,7 @@ impl Handler for AcpHandler {
             "fs/read_text_file" => self.read_text_file(params).await,
             "fs/write_text_file" => self.write_text_file(params).await,
             "session/request_permission" => self.request_permission(params).await,
+            "elicitation/create" => self.create_elicitation(params).await,
             "terminal/create" => self.create_terminal(params).await,
             "terminal/output" => self.terminal_output(params).await,
             "terminal/wait_for_exit" => Ok(json!(self.terminals()?.wait_for_exit(&Self::terminal_id(&params)?).await?)),
@@ -379,6 +415,8 @@ impl AgentService for AcpRuntime {
                     // Context compaction as its own update (instead of a tool call) and
                     // notices (instead of a bold line in the answer).
                     "session": {"compaction": {}, "notices": {}},
+                    // Pages to open for the user, such as an MCP server's sign-in.
+                    "elicitation": {"url": {}},
                     "_meta": {"terminal-auth": self.terminal_auth, "terminal_output": self.display_terminals, "terminal_output_delta": self.display_terminals},
                 },
                 "clientInfo": {"name": "Forge IDE", "version": env!("CARGO_PKG_VERSION")},
@@ -591,6 +629,34 @@ mod tests {
             assert_eq!(dir.path().join("out.txt").exists(), expect_written, "{choice}");
         }
         assert_eq!(std::fs::read_to_string(dir.path().join("out.txt")).unwrap(), "hi");
+    }
+
+    #[tokio::test]
+    async fn url_elicitations_are_asked_as_permissions() {
+        let Setup { dir: _dir, acp, mut rx, session, init, .. } = setup().await;
+        assert_eq!(init["echoClientCapabilities"]["elicitation"], json!({"url": {}}));
+        for (choice, action) in [(Some("decline"), "decline"), (Some(ELICITATION_ACCEPT), "accept"), (None, "cancel")] {
+            let pending = tokio::spawn({
+                let (acp, session) = (acp.clone(), session.clone());
+                async move { acp.prompt("mock", &session, "sign in https://auth.example/login").await }
+            });
+            let AgentEvent::PermissionRequested { request_id, params, .. } = next_agent_event(&mut rx, |e| matches!(e, AgentEvent::PermissionRequested { .. })).await else { unreachable!() };
+            assert_eq!(params["toolCall"]["title"], "Authenticate with MCP server mock");
+            assert_eq!(params["_meta"][ELICITATION_META]["url"], "https://auth.example/login");
+            let outcome = match choice {
+                Some(id) => PermissionOutcome::Selected { option_id: id.into() },
+                None => PermissionOutcome::Cancelled,
+            };
+            acp.respond_permission("mock", &request_id, outcome).await.unwrap();
+            // Done once the user opened it (the agent sends this before its reply).
+            if action == "accept" {
+                let AgentEvent::Notification { params, .. } = next_agent_event(&mut rx, |e| matches!(e, AgentEvent::Notification { method, .. } if method == "elicitation/complete")).await else { unreachable!() };
+                assert!(params["elicitationId"].is_string());
+            }
+            let reply = next_agent_event(&mut rx, |e| matches!(e, AgentEvent::Notification { params, .. } if params.to_string().contains("Elicitation:"))).await;
+            assert!(format!("{reply:?}").contains(&format!("Elicitation: {action}")), "{reply:?}");
+            pending.await.unwrap().unwrap();
+        }
     }
 
     #[tokio::test]

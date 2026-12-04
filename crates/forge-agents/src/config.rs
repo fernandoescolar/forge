@@ -23,22 +23,50 @@ pub fn default_agent_ignore_files() -> Vec<String> {
     vec![".forge/agentignore".into(), ".agentignore".into()]
 }
 
-/// An MCP server offered to every agent session (ACP `McpServer`, stdio transport).
+/// An MCP server offered to every agent session (ACP `McpServer`): a local one Forge's
+/// agent starts (`command`), or a remote one it connects to (`url`, over Streamable HTTP or
+/// SSE). A remote server that needs signing in asks for it in the thread (OAuth in the
+/// browser).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct McpServerConfig {
     pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub command: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub args: Vec<String>,
     /// Environment variables as an object: `{ "TOKEN": "…" }`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub env: std::collections::BTreeMap<String, String>,
+    /// A remote server's address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// A remote server's transport: "http" (the default) or "sse".
+    #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
+    pub transport: Option<String>,
+    /// HTTP headers for a remote server, as an object: `{ "Authorization": "Bearer …" }`.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub headers: std::collections::BTreeMap<String, String>,
+}
+
+fn name_values(map: &std::collections::BTreeMap<String, String>) -> Vec<serde_json::Value> {
+    map.iter().map(|(k, v)| serde_json::json!({ "name": k, "value": v })).collect()
 }
 
 impl McpServerConfig {
-    pub fn to_acp(&self) -> serde_json::Value {
-        let env: Vec<_> = self.env.iter().map(|(k, v)| serde_json::json!({ "name": k, "value": v })).collect();
-        serde_json::json!({ "name": self.name, "command": self.command, "args": self.args, "env": env })
+    /// The server as ACP describes it, or why it can't be offered.
+    pub fn to_acp(&self) -> Result<serde_json::Value, String> {
+        match (&self.url, self.command.is_empty()) {
+            (Some(url), true) => {
+                let transport = self.transport.as_deref().unwrap_or("http");
+                if transport != "http" && transport != "sse" {
+                    return Err(format!("MCP server \"{}\": \"type\" must be \"http\" or \"sse\", not \"{transport}\"", self.name));
+                }
+                Ok(serde_json::json!({ "type": transport, "name": self.name, "url": url, "headers": name_values(&self.headers) }))
+            }
+            (None, false) => Ok(serde_json::json!({ "name": self.name, "command": self.command, "args": self.args, "env": name_values(&self.env) })),
+            (Some(_), false) => Err(format!("MCP server \"{}\" has both a \"command\" and a \"url\"", self.name)),
+            (None, true) => Err(format!("MCP server \"{}\" needs a \"command\" or a \"url\"", self.name)),
+        }
     }
 }
 
@@ -117,8 +145,9 @@ pub fn to_file_text(config: &AgentsConfig) -> String {
          // them for errors and warnings. \"permissions\": what agents may do without asking\n\
          // (\"mode\": ask, allow_edits, allow_workspace or super_user; \"allow_commands\": command\n\
          // prefixes that never ask; \"files_outside_workspace\"). \"mcp_servers\": MCP servers\n\
-         // every agent session gets. \"instructions_files\": the project's instructions for agents,\n\
-         // relative to its root (every one found is sent; agents' notes go to the first found).\n\
+         // every agent session gets: {{name, command, args, env}} for a local one, {{name, url,\n\
+         // type (http or sse), headers}} for a remote one (it asks to sign in when it needs to).\n\
+         // \"instructions_files\": the project's instructions for agents, relative to its root (every one found is sent; agents' notes go to the first found).\n\
          // \"agent_ignore_files\": files listing what agents don't get, in .gitignore's syntax (a\n\
          // name with a folder is relative to the root; a bare name counts in every folder).\n\
          // \"tool_timeout_seconds\": how long agents wait for Forge's tools (a question to you, a\n\
@@ -367,7 +396,27 @@ mod tests {
         let with_mcp = super::parse(r#"{"agents": [], "mcp_servers": [{"name": "gh", "command": "gh-mcp", "env": {"TOKEN": "t"}}]}"#).unwrap();
         assert_eq!(
             with_mcp.mcp_servers[0].to_acp(),
-            serde_json::json!({"name": "gh", "command": "gh-mcp", "args": [], "env": [{"name": "TOKEN", "value": "t"}]})
+            Ok(serde_json::json!({"name": "gh", "command": "gh-mcp", "args": [], "env": [{"name": "TOKEN", "value": "t"}]}))
         );
+    }
+
+    #[test]
+    fn remote_mcp_servers() {
+        let config = super::parse(
+            r#"{"agents": [], "mcp_servers": [
+                {"name": "linear", "url": "https://mcp.linear.app/mcp"},
+                {"name": "old", "type": "sse", "url": "https://x.dev/sse", "headers": {"Authorization": "Bearer t"}},
+                {"name": "ws", "type": "ws", "url": "wss://x.dev"},
+                {"name": "both", "command": "x", "url": "https://x.dev"},
+                {"name": "none"}
+            ]}"#,
+        )
+        .unwrap();
+        let acp: Vec<_> = config.mcp_servers.iter().map(super::McpServerConfig::to_acp).collect();
+        assert_eq!(acp[0], Ok(serde_json::json!({"type": "http", "name": "linear", "url": "https://mcp.linear.app/mcp", "headers": []})));
+        assert_eq!(acp[1], Ok(serde_json::json!({"type": "sse", "name": "old", "url": "https://x.dev/sse", "headers": [{"name": "Authorization", "value": "Bearer t"}]})));
+        assert!(acp[2..].iter().all(Result::is_err));
+        // Saved back as written.
+        assert_eq!(serde_json::to_value(&config.mcp_servers[0]).unwrap(), serde_json::json!({"name": "linear", "url": "https://mcp.linear.app/mcp"}));
     }
 }

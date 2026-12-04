@@ -320,13 +320,17 @@ Skills and prompts in Forge's config folder (`skills/` and `prompts/` next to yo
 
 Its permission requests come to Forge like any other agent's: the adapter installs a hook (an agy plugin, while its sessions run) that asks before agy edits files or runs commands. If the hook can't be installed, agy's own checks apply and deny what needs a permission.
 
-**MCP servers** listed in `agents.json` are passed to every session:
+**MCP servers** listed in `agents.json` are passed to every session. A local one is a command the agent starts; a remote one is a URL it connects to, over Streamable HTTP (`"type": "http"`, the default) or SSE (`"type": "sse"`), with optional headers:
 
 ```jsonc
 "mcp_servers": [
-  { "name": "github", "command": "github-mcp-server", "args": ["stdio"], "env": { "GITHUB_TOKEN": "…" } }
+  { "name": "github", "command": "github-mcp-server", "args": ["stdio"], "env": { "GITHUB_TOKEN": "…" } },
+  { "name": "linear", "url": "https://mcp.linear.app/mcp" },
+  { "name": "internal", "type": "sse", "url": "https://mcp.example.com/sse", "headers": { "Authorization": "Bearer …" } }
 ]
 ```
+
+Remote servers go only to agents that take their transport (Claude Code takes both); the thread says when one is left out, or when an entry is wrong (neither `command` nor `url`, or both). When a remote server needs you to sign in, the agent asks as the session starts: a card *Authenticate with MCP server …* shows the server's host, with *Open in the browser* and *Not now*. Opening it starts the server's OAuth sign-in in your browser; the card waits and turns to *Done* when the agent says the server is connected. No permission mode answers it for you. The sign-in comes back to `localhost` on the machine the agent runs on, so in a remote project it can't finish from your local browser.
 
 ## Git and GitHub
 

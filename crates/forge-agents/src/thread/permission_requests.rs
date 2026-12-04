@@ -28,6 +28,19 @@ impl Thread {
             return;
         }
         self.git_redirects.remove(&request_id);
+        // A page to open: the browser opens it, and the agent says when it's done.
+        let elicitation = self.elicitations.get(&request_id).cloned();
+        let opened = elicitation.is_some() && option.as_ref().is_some_and(|(id, _)| id == ELICITATION_ACCEPT);
+        if let (Some((url, _)), true) = (&elicitation, opened) {
+            cx.open_url(url);
+        }
+        if elicitation.is_some() && !opened {
+            self.elicitations.remove(&request_id);
+        }
+        let option = match option {
+            Some((id, _)) if opened => Some((id, "Opened in the browser; waiting for you to finish there…".to_string())),
+            other => other,
+        };
         let allowed = option.as_ref().is_some_and(|(id, _)| {
             self.entries.iter().any(|e| matches!(e, Entry::Permission { request_id: r, options, .. } if *r == request_id && options.iter().any(|o| &o.id == id && o.allow)))
         });
@@ -55,6 +68,26 @@ impl Thread {
             }
         })
         .detach();
+        self.changed(cx);
+    }
+
+    /// The agent says the page it asked the user to open did its job (`elicitation/complete`):
+    /// the request is answered, if it still waited, and the thread says it's done.
+    pub(super) fn finish_elicitation(&mut self, elicitation_id: &str, cx: &mut Context<Self>) {
+        let Some(request_id) = self.elicitations.iter().find(|(_, (_, id))| id == elicitation_id).map(|(r, _)| r.clone()) else { return };
+        self.elicitations.remove(&request_id);
+        let waiting = self.entries.iter().any(|e| matches!(e, Entry::Permission { request_id: r, resolved: None, .. } if *r == request_id));
+        if waiting {
+            // Done without the user (signed in already): nobody waits for this answer.
+            self.answer_permission(request_id.clone(), None, cx);
+        }
+        for entry in &mut self.entries {
+            if let Entry::Permission { request_id: r, resolved, .. } = entry
+                && *r == request_id
+            {
+                *resolved = Some("Done".into());
+            }
+        }
         self.changed(cx);
     }
 }
