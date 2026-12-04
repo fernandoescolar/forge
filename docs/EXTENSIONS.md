@@ -465,7 +465,7 @@ npx forge-ext publish .       # pack, upload to release v<version>, open a pull 
 npx forge-ext publish . --dry-run   # only print the index entry (with its SHA-256 and size)
 ```
 
-`publish` needs the GitHub CLI (`gh`), signed in. A package with sidecars is listed for the platforms that have all of them built. The registry's checks (download, SHA-256, name, version, `engines.forge`, sidecars, and that only the repository's owner changes an entry) are in [`registry/`](../registry/README.md), the template for the registry repository; `--index owner/repo` publishes to another registry.
+`publish` needs the GitHub CLI (`gh`), signed in. An extension in a folder of a bigger repository (`"repository": { "url": "…", "directory": "extensions/mine" }`) is released under the tag `ext-<name>-v<version>`, never marked as the repository's latest release, and its README is read from its folder. A package with sidecars is listed for the platforms that have all of them built. The registry's checks (download, SHA-256, name, version, `engines.forge`, sidecars, and that only the repository's owner changes an entry) are in [`registry/`](../registry/README.md), the template for the registry repository; `--index owner/repo` publishes to another registry.
 
 The `README.md`, and an `icon.png` if you have one, are linked from the version's tag, so the Browse tab shows the README of the version that's published. Forge installs a registry package only if its `name` and `version` are those of the index entry, and only if its download matches the entry's SHA-256.
 

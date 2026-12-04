@@ -1,0 +1,130 @@
+# Publishes an extension of extensions/ to the extension registry, for a tag
+#   ext-<name>-v<version>     (e.g. ext-db-explorer-v0.2.0)
+# whose version is the one in extensions/<name>/package.json (bump it first). These tags don't
+# start with `v`, so they don't release Forge.
+#
+# An extension with a sidecar (`scripts.sidecar` in its package.json, like the Database
+# Explorer's forge-sql) gets it built for every platform first. Then `forge-ext publish`
+# packs it, attaches the package to this tag's release (never marked as the latest release:
+# that is Forge's) and opens the pull request that adds the version to the registry's index.
+#
+# Needs the EXTENSIONS_TOKEN secret: a token of the registry's owner that can create releases
+# here and push branches and open pull requests on the registry (fernandoescolar/forge-extensions).
+# Actions › Publish extension › Run workflow does a dry run by default (packs, prints the entry).
+name: Publish extension
+
+on:
+  push:
+    tags: ["ext-*-v*"]
+  workflow_dispatch:
+    inputs:
+      extension:
+        description: Extension to publish (its folder in extensions/)
+        type: choice
+        options: [containers, db-explorer]
+      dry-run:
+        description: Pack and print the index entry, but don't publish
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: extensions-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      name: ${{ steps.which.outputs.name }}
+      sidecar: ${{ steps.which.outputs.sidecar }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - id: which
+        env:
+          REF: ${{ github.ref_name }}
+          INPUT: ${{ inputs.extension }}
+        run: |
+          if [ -n "$INPUT" ]; then
+            name="$INPUT"
+          else
+            name="$(sed -E 's/^ext-(.+)-v[0-9][^-]*.*$/\1/' <<<"$REF")"
+            version="${REF#ext-"$name"-v}"
+          fi
+          manifest="extensions/$name/package.json"
+          [ -f "$manifest" ] || { echo "::error::no extension at extensions/$name"; exit 1; }
+          declared="$(node -p "require('./$manifest').version")"
+          if [ -n "${version:-}" ] && [ "$version" != "$declared" ]; then
+            echo "::error::the tag says $version, and $manifest says $declared"
+            exit 1
+          fi
+          sidecar="$(node -p "require('./$manifest').scripts?.sidecar ? 'true' : 'false'")"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "sidecar=$sidecar" >> "$GITHUB_OUTPUT"
+          echo "publishing $name $declared (sidecar: $sidecar)"
+
+  sidecar:
+    needs: prepare
+    if: needs.prepare.outputs.sidecar == 'true'
+    strategy:
+      matrix:
+        include:
+          - { runner: macos-15, target: aarch64-apple-darwin }
+          - { runner: macos-15, target: x86_64-apple-darwin }
+          - { runner: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
+          - { runner: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu }
+          - { runner: windows-latest, target: x86_64-pc-windows-msvc }
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install Rust
+        run: rustup toolchain install && rustup target add "${{ matrix.target }}"
+      - name: Build the sidecar
+        run: extensions/${{ needs.prepare.outputs.name }}/scripts/build-sidecar.sh --target "${{ matrix.target }}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: sidecar-${{ matrix.target }}
+          path: extensions/${{ needs.prepare.outputs.name }}/bin/
+          if-no-files-found: error
+
+  publish:
+    needs: [prepare, sidecar]
+    # The sidecar job is skipped for extensions without one.
+    if: always() && needs.prepare.result == 'success' && (needs.sidecar.result == 'success' || needs.sidecar.result == 'skipped')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - name: Install forge-ext
+        run: npm ci --no-audit --no-fund
+        working-directory: packages/forge-api
+      - if: needs.prepare.outputs.sidecar == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: sidecar-*
+          merge-multiple: true
+          path: extensions/${{ needs.prepare.outputs.name }}/bin/
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ secrets.EXTENSIONS_TOKEN }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry-run }}
+          EXT: extensions/${{ needs.prepare.outputs.name }}
+        run: |
+          # Artifacts lose the executable bit.
+          find "$EXT/bin" -type f -exec chmod +x {} + 2>/dev/null || true
+          if [ "$DRY_RUN" = true ]; then
+            node packages/forge-api/bin/forge-ext.mjs publish "$EXT" --dry-run
+            exit 0
+          fi
+          [ -n "$GH_TOKEN" ] || { echo "::error::the EXTENSIONS_TOKEN secret is not set"; exit 1; }
+          git config --global user.name "$(gh api user -q '.name // .login')"
+          git config --global user.email "$(gh api user -q .id)+$(gh api user -q .login)@users.noreply.github.com"
+          gh auth setup-git
+          node packages/forge-api/bin/forge-ext.mjs publish "$EXT"
