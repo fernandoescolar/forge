@@ -20,6 +20,8 @@ const OVERRIDES: &[(&str, &[u8])] = &[
     ("icons/forge_solution.svg", include_bytes!("../assets/icons/forge_solution.svg")),
     ("icons/forge_project.svg", include_bytes!("../assets/icons/forge_project.svg")),
     ("icons/forge_nuget.svg", include_bytes!("../assets/icons/forge_nuget.svg")),
+    // Icons Zed dropped that extensions still name (see forge_ui::named_icon).
+    ("icons/database_zap.svg", include_bytes!("../assets/icons/database_zap.svg")),
     // `ui::Icon::from_path` only embeds paths under `icons/`.
     ("icons/forge_mark.svg", include_bytes!("../assets/images/forge_mark.svg")),
     // `IconName::ZedAgent` (agent actions, thread lists) draws Forge's agents icon, the

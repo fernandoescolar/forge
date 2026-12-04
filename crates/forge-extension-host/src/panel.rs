@@ -208,7 +208,10 @@ impl ExtensionSlotView {
     }
 
     fn icon(&self, cx: &App) -> IconName {
-        self.tabs(cx).first().and_then(|p| IconName::from_str(&p.icon).ok()).unwrap_or(IconName::Blocks)
+        let first = self.tabs(cx).first().map(|p| p.icon.clone());
+        // An icon Zed dropped is one of Forge's SVGs: the dock button takes it from there.
+        forge_ui::set_panel_icon(SLOT_KEYS[self.slot], first.as_deref().and_then(forge_ui::retired_icon));
+        first.and_then(|icon| IconName::from_str(&icon).ok()).unwrap_or(IconName::Blocks)
     }
 
     /// The surface rendering extension panel `panel` in this slot (created on first show).
@@ -241,7 +244,9 @@ impl ExtensionSlotView {
 
         for (i, tab) in tabs.iter().enumerate() {
             let pid = tab.id.clone();
-            let icon = IconName::from_str(&tab.icon).unwrap_or(IconName::Sparkle);
+            let glyph = forge_ui::named_icon(&tab.icon, IconName::Sparkle);
+            // The drag preview takes one of Zed's icons only.
+            let icon = IconName::from_str(&tab.icon).unwrap_or(IconName::Blocks);
             let active = self.active.as_deref() == Some(&tab.id);
             let host = self.host.clone();
             let accent = colors.border_focused;
@@ -259,7 +264,7 @@ impl ExtensionSlotView {
                     .cursor_pointer()
                     .when(active, |el| el.bg(colors.element_selected))
                     .hover(|s| s.bg(colors.ghost_element_hover))
-                    .child(Icon::new(icon).size(ui::IconSize::Small).color(if active { Color::Default } else { Color::Muted }))
+                    .child(glyph.size(ui::IconSize::Small).color(if active { Color::Default } else { Color::Muted }))
                     .child(Label::new(tab.title.clone()).size(LabelSize::Small).color(if active { Color::Default } else { Color::Muted }))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.active = Some(pid.clone());

@@ -11,7 +11,7 @@ use gpui::{
     Action as _, AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
     Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
-use std::{str::FromStr as _, sync::Arc};
+use std::sync::Arc;
 use theme::ActiveTheme as _;
 use ui::{
     Button, ButtonCommon as _, ButtonSize, ButtonStyle, Clickable as _, Color, ContextMenu, Icon, IconButton, IconName, IconSize, Indicator, Label, LabelCommon as _, LabelSize,
@@ -132,13 +132,13 @@ impl ExtensionsPanel {
         if !panels.is_empty() {
             let mut row = h_flex().gap_1().flex_wrap();
             for (i, panel) in panels.iter().enumerate() {
-                let icon = IconName::from_str(&panel.icon).unwrap_or(IconName::Sparkle);
+                let icon = forge_ui::named_icon(&panel.icon, IconName::Sparkle);
                 let action = ShowPanel { id: panel.id.clone() };
                 row = row.child(
                     Button::new(SharedString::from(format!("forge-ext-{index}-panel-{i}")), panel.title.clone())
                         .style(ButtonStyle::Outlined)
                         .size(ButtonSize::Compact)
-                        .start_icon(Icon::new(icon).size(IconSize::XSmall))
+                        .start_icon(icon.size(IconSize::XSmall))
                         .tooltip(Tooltip::text("Show this panel"))
                         .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx)),
                 );

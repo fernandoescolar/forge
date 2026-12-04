@@ -2,7 +2,6 @@
 //! that need room, like a table's rows or a query and its results.
 
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window, div};
-use std::str::FromStr as _;
 use theme::ActiveTheme as _;
 use ui::{Icon, IconName};
 use workspace::{
@@ -113,7 +112,7 @@ impl Item for ExtensionTab {
     }
 
     fn tab_icon(&self, _: &Window, _: &App) -> Option<Icon> {
-        Some(Icon::new(IconName::from_str(&self.icon).unwrap_or(IconName::Sparkle)))
+        Some(forge_ui::named_icon(&self.icon, IconName::Sparkle))
     }
 
     fn tab_tooltip_text(&self, _: &App) -> Option<SharedString> {

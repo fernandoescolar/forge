@@ -90,9 +90,45 @@ pub struct OpenSettingsPage {
     pub page: String,
 }
 
+/// Icons extensions name that Zed no longer has (it drops icons nothing of its own uses):
+/// Forge keeps their SVGs under `icons/`, served by forge-native's asset source.
+const RETIRED_ICONS: &[(&str, &str)] = &[("database_zap", "icons/database_zap.svg")];
+
+/// The SVG Forge keeps for an icon name Zed dropped.
+pub fn retired_icon(name: &str) -> Option<&'static str> {
+    RETIRED_ICONS.iter().find(|(n, _)| *n == name).map(|(_, path)| *path)
+}
+
+/// The icon an extension names: Zed's (`IconName`, in snake_case), one Forge keeps for a
+/// name Zed dropped, or `fallback`.
+pub fn named_icon(name: &str, fallback: IconName) -> Icon {
+    use std::str::FromStr as _;
+    match (IconName::from_str(name), retired_icon(name)) {
+        (Ok(icon), _) => Icon::new(icon),
+        (Err(_), Some(path)) => Icon::from_path(path),
+        _ => Icon::new(fallback),
+    }
+}
+
+/// Icons panels choose while running (an extension slot shows its first panel's), by
+/// `Panel::persistent_name`.
+static PANEL_ICONS: std::sync::Mutex<Vec<(&'static str, &'static str)>> = std::sync::Mutex::new(Vec::new());
+
+/// Sets (or, with `None`, clears) the SVG [`panel_icon`] gives the panel `persistent_name`.
+pub fn set_panel_icon(persistent_name: &'static str, path: Option<&'static str>) {
+    let mut icons = PANEL_ICONS.lock().unwrap_or_else(|e| e.into_inner());
+    icons.retain(|(name, _)| *name != persistent_name);
+    if let Some(path) = path {
+        icons.push((persistent_name, path));
+    }
+}
+
 /// Forge's own icon for one of its panels (by `Panel::persistent_name`), an SVG under
 /// `icons/` served by forge-native's asset source. Zed's panels keep Zed's icons.
 pub fn panel_icon(persistent_name: &str) -> Option<&'static str> {
+    if let Some((_, path)) = PANEL_ICONS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(name, _)| *name == persistent_name) {
+        return Some(path);
+    }
     Some(match persistent_name {
         "ForgeTestPanel" => "icons/forge_tests.svg",
         "ForgeThreadsPanel" => "icons/forge_agents.svg",
@@ -241,4 +277,19 @@ pub fn dock_name(position: DockPosition) -> &'static str {
 pub fn key_binding<A: gpui::Action>(keystrokes: &str, action: A, context: Option<&str>, cx: &App) -> gpui::KeyBinding {
     let context = context.map(|context| gpui::KeyBindingContextPredicate::parse(context).expect("a valid key context").into());
     gpui::KeyBinding::load(keystrokes, Box::new(action), context, false, None, cx).expect("valid keystrokes")
+}
+
+#[cfg(test)]
+mod icon_tests {
+    #[test]
+    fn retired_icons_and_panel_icons() {
+        assert_eq!(super::retired_icon("database_zap"), Some("icons/database_zap.svg"));
+        assert_eq!(super::retired_icon("play_filled"), None);
+        assert_eq!(super::panel_icon("SlotX"), None);
+        super::set_panel_icon("SlotX", Some("icons/database_zap.svg"));
+        assert_eq!(super::panel_icon("SlotX"), Some("icons/database_zap.svg"));
+        super::set_panel_icon("SlotX", None);
+        assert_eq!(super::panel_icon("SlotX"), None);
+        assert_eq!(super::panel_icon("ForgeTestPanel"), Some("icons/forge_tests.svg"));
+    }
 }
