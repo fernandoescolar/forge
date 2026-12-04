@@ -70,7 +70,8 @@ impl Thread {
         if u.get("sessionUpdate").and_then(Value::as_str) != Some("usage_update") {
             self.last_news = std::time::Instant::now();
         }
-        if !self.typewriter {
+        // An imported session's history comes all at once, and is history.
+        if !self.typewriter || self.importing {
             self.apply_update(u, window, cx);
             return;
         }

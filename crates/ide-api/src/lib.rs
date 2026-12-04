@@ -65,6 +65,11 @@ pub enum AgentEvent {
     /// The agent stopped waiting for a permission request without an answer (its turn was
     /// cancelled, or nobody answered in time): its card can close.
     PermissionClosed { agent_id: String, request_id: String, reason: String },
+    /// The agent asked the user to fill in a form (ACP `elicitation/create` in form mode:
+    /// `params` holds `message` and `requestedSchema`). Answer it with
+    /// [`AgentService::respond_elicitation`]; it closes like a permission request
+    /// (`PermissionClosed`).
+    ElicitationRequested { agent_id: String, request_id: String, params: Value },
     /// The agent created a terminal (`terminal/create`); tool calls reference it by id.
     TerminalCreated { agent_id: String, terminal_id: String },
     Stderr { agent_id: String, line: String },
@@ -155,6 +160,15 @@ pub trait AgentService: Send + Sync {
     async fn prompt_content(&self, agent_id: &str, session_id: &str, content: Vec<Value>) -> IdeResult<Value>;
     async fn cancel(&self, agent_id: &str, session_id: &str) -> IdeResult<()>;
     async fn respond_permission(&self, agent_id: &str, request_id: &str, outcome: PermissionOutcome) -> IdeResult<()>;
+    /// Answers a form (`ElicitationRequested`) with an ACP `CreateElicitationResponse`:
+    /// `{"action": "accept", "content": {…}}`, `{"action": "decline"}` or `{"action": "cancel"}`.
+    async fn respond_elicitation(&self, agent_id: &str, request_id: &str, response: Value) -> IdeResult<()>;
+    /// `session/resume`: continues a previous session without replaying it. Only valid when
+    /// the agent advertised `sessionCapabilities.resume`.
+    async fn resume_session(&self, agent_id: &str, session_id: &str, cwd: &Path, mcp_servers: &[Value]) -> IdeResult<Value>;
+    /// `session/fork`: a new session with the conversation of `session_id`, up to `cursor`
+    /// (a `cursor_update` id) when given. Answers the new `sessionId`.
+    async fn fork_session(&self, agent_id: &str, session_id: &str, cursor: Option<&str>, cwd: &Path, mcp_servers: &[Value]) -> IdeResult<Value>;
 }
 
 #[cfg(test)]

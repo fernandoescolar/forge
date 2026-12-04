@@ -40,7 +40,10 @@ const STOP_GRACE: Duration = Duration::from_secs(2);
 
 /// Pending permission requests by (agent, request): the session they belong to, and the
 /// answer's way back.
-type PermissionWaiters = DashMap<(String, String), (Option<String>, oneshot::Sender<PermissionOutcome>)>;
+/// Requests waiting for the user, by (agent, request id): their session, and where the
+/// answer goes (a `PermissionOutcome` or a `CreateElicitationResponse` as JSON; dropped
+/// when cancelled).
+type PermissionWaiters = DashMap<(String, String), (Option<String>, oneshot::Sender<Value>)>;
 
 struct AgentProcess {
     peer: Arc<Peer>,
@@ -125,15 +128,26 @@ impl AcpHandler {
     }
 
     async fn request_permission(&self, params: Value) -> Result<Value, RpcError> {
-        Ok(json!({ "outcome": self.ask(params).await }))
+        Ok(json!({ "outcome": self.ask_permission(params).await }))
     }
 
-    /// An elicitation (ACP `elicitation/create`). Only URL ones are advertised (an MCP
-    /// server's OAuth sign-in): asked as a permission request whose `_meta` carries
-    /// [`ELICITATION_META`] (`url`, `elicitationId`), where "accept" means the user opened
-    /// the URL. The agent says when it's done with `elicitation/complete`.
+    async fn ask_permission(&self, params: Value) -> PermissionOutcome {
+        let answer = self.ask(params, |agent_id, request_id, params| AgentEvent::PermissionRequested { agent_id, request_id, params }).await;
+        answer.and_then(|a| serde_json::from_value(a).ok()).unwrap_or(PermissionOutcome::Cancelled)
+    }
+
+    /// An elicitation (ACP `elicitation/create`). A form (the agent's questions, or an MCP
+    /// server's) is an `ElicitationRequested` event the host answers with the form's
+    /// content. A URL (an MCP server's OAuth sign-in) is asked as a permission request whose
+    /// `_meta` carries [`ELICITATION_META`] (`url`, `elicitationId`), where "accept" means
+    /// the user opened the URL; the agent says when it's done with `elicitation/complete`.
     async fn create_elicitation(&self, params: Value) -> Result<Value, RpcError> {
-        let (Some("url"), Some(url)) = (params.get("mode").and_then(Value::as_str), params.get("url").and_then(Value::as_str)) else {
+        let mode = params.get("mode").and_then(Value::as_str).unwrap_or("form");
+        if mode == "form" && params.get("requestedSchema").is_some() {
+            let answer = self.ask(params, |agent_id, request_id, params| AgentEvent::ElicitationRequested { agent_id, request_id, params }).await;
+            return Ok(answer.unwrap_or_else(|| json!({ "action": "cancel" })));
+        }
+        let (Some("url"), Some(url)) = (Some(mode), params.get("url").and_then(Value::as_str)) else {
             return Ok(json!({ "action": "decline" }));
         };
         let message = params.get("message").and_then(Value::as_str).unwrap_or("The agent asks you to open a page");
@@ -146,7 +160,7 @@ impl AcpHandler {
             ],
             "_meta": { (ELICITATION_META): { "url": url, "elicitationId": params.get("elicitationId") } },
         });
-        let action = match self.ask(ask).await {
+        let action = match self.ask_permission(ask).await {
             PermissionOutcome::Selected { option_id } if option_id == ELICITATION_ACCEPT => "accept",
             PermissionOutcome::Selected { .. } => "decline",
             PermissionOutcome::Cancelled => "cancel",
@@ -154,23 +168,24 @@ impl AcpHandler {
         Ok(json!({ "action": action }))
     }
 
-    /// Asks the user (a `PermissionRequested` event) and waits for the answer.
-    async fn ask(&self, params: Value) -> PermissionOutcome {
+    /// Asks the user (the event `event` makes) and waits for the answer; `None` when
+    /// cancelled or unanswered.
+    async fn ask(&self, params: Value, event: impl FnOnce(String, String, Value) -> AgentEvent) -> Option<Value> {
         let request_id = Uuid::new_v4().to_string();
         let key = (self.agent_id.clone(), request_id.clone());
         let (tx, rx) = oneshot::channel();
         let session = params.get("sessionId").and_then(Value::as_str).map(str::to_string);
         self.permissions.insert(key.clone(), (session, tx));
-        let _ = self.events.send(IdeEvent::Agent(AgentEvent::PermissionRequested { agent_id: self.agent_id.clone(), request_id: request_id.clone(), params }));
+        let _ = self.events.send(IdeEvent::Agent(event(self.agent_id.clone(), request_id.clone(), params)));
         match tokio::time::timeout(PERMISSION_TIMEOUT, rx).await {
-            Ok(Ok(outcome)) => outcome,
+            Ok(Ok(answer)) => Some(answer),
             // Cancelled with the turn (`cancel` said so already), or the agent stopped.
-            Ok(Err(_)) => PermissionOutcome::Cancelled,
+            Ok(Err(_)) => None,
             Err(_) => {
                 self.permissions.remove(&key);
                 let reason = format!("No answer in {} minutes", PERMISSION_TIMEOUT.as_secs() / 60);
                 let _ = self.events.send(IdeEvent::Agent(AgentEvent::PermissionClosed { agent_id: self.agent_id.clone(), request_id, reason }));
-                PermissionOutcome::Cancelled
+                None
             }
         }
     }
@@ -412,11 +427,14 @@ impl AgentService for AcpRuntime {
                     "fs": {"readTextFile": true, "writeTextFile": true},
                     "terminal": self.terminals.is_some(),
                     "auth": {"terminal": self.terminal_auth},
-                    // Context compaction as its own update (instead of a tool call) and
-                    // notices (instead of a bold line in the answer).
-                    "session": {"compaction": {}, "notices": {}},
-                    // Pages to open for the user, such as an MCP server's sign-in.
-                    "elicitation": {"url": {}},
+                    // Plans by id, updated and dropped one at a time.
+                    "plan": {},
+                    // Questions as forms, and pages to open (an MCP server's sign-in).
+                    "elicitation": {"url": {}, "form": {}},
+                    // Context compaction as its own update (instead of a tool call),
+                    // notices (instead of a bold line in the answer), and where each
+                    // message starts (`cursor_update`), to fork the session from there.
+                    "session": {"compaction": {}, "notices": {}, "cursors": {}},
                     "_meta": {"terminal-auth": self.terminal_auth, "terminal_output": self.display_terminals, "terminal_output_delta": self.display_terminals},
                 },
                 "clientInfo": {"name": "Forge IDE", "version": env!("CARGO_PKG_VERSION")},
@@ -456,7 +474,7 @@ impl AgentService for AcpRuntime {
             .collect();
         for key in keys {
             if let Some(((agent_id, request_id), (_, tx))) = self.permissions.remove(&key) {
-                let _ = tx.send(PermissionOutcome::Cancelled);
+                drop(tx);
                 let _ = self.events.send(IdeEvent::Agent(AgentEvent::PermissionClosed { agent_id, request_id, reason: "Cancelled".into() }));
             }
         }
@@ -468,7 +486,31 @@ impl AgentService for AcpRuntime {
             .permissions
             .remove(&(agent_id.to_string(), request_id.to_string()))
             .ok_or_else(|| IdeError::NotFound(format!("permission request {request_id}")))?;
+        let outcome = serde_json::to_value(outcome).map_err(|e| IdeError::InvalidInput(e.to_string()))?;
         tx.send(outcome).map_err(|_| IdeError::Unavailable("agent is no longer waiting for this permission".into()))
+    }
+
+    async fn respond_elicitation(&self, agent_id: &str, request_id: &str, response: Value) -> IdeResult<()> {
+        let (_, (_, tx)) = self
+            .permissions
+            .remove(&(agent_id.to_string(), request_id.to_string()))
+            .ok_or_else(|| IdeError::NotFound(format!("elicitation {request_id}")))?;
+        tx.send(response).map_err(|_| IdeError::Unavailable("agent is no longer waiting for this form".into()))
+    }
+
+    async fn resume_session(&self, agent_id: &str, session_id: &str, cwd: &Path, mcp_servers: &[Value]) -> IdeResult<Value> {
+        self.agent(agent_id)?
+            .peer
+            .request_with_timeout("session/resume", self.with_meta(json!({"sessionId": session_id, "cwd": cwd.to_string_lossy(), "mcpServers": mcp_servers})), SETUP_TIMEOUT)
+            .await
+    }
+
+    async fn fork_session(&self, agent_id: &str, session_id: &str, cursor: Option<&str>, cwd: &Path, mcp_servers: &[Value]) -> IdeResult<Value> {
+        let mut params = json!({"sessionId": session_id, "cwd": cwd.to_string_lossy(), "mcpServers": mcp_servers});
+        if let Some(cursor) = cursor {
+            params["cursorId"] = json!(cursor);
+        }
+        self.agent(agent_id)?.peer.request_with_timeout("session/fork", self.with_meta(params), SETUP_TIMEOUT).await
     }
 }
 
@@ -634,7 +676,7 @@ mod tests {
     #[tokio::test]
     async fn url_elicitations_are_asked_as_permissions() {
         let Setup { dir: _dir, acp, mut rx, session, init, .. } = setup().await;
-        assert_eq!(init["echoClientCapabilities"]["elicitation"], json!({"url": {}}));
+        assert_eq!(init["echoClientCapabilities"]["elicitation"], json!({"url": {}, "form": {}}));
         for (choice, action) in [(Some("decline"), "decline"), (Some(ELICITATION_ACCEPT), "accept"), (None, "cancel")] {
             let pending = tokio::spawn({
                 let (acp, session) = (acp.clone(), session.clone());
@@ -657,6 +699,58 @@ mod tests {
             assert!(format!("{reply:?}").contains(&format!("Elicitation: {action}")), "{reply:?}");
             pending.await.unwrap().unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn forms_are_answered_with_their_content() {
+        let Setup { dir: _dir, acp, mut rx, session, .. } = setup().await;
+        for answer in [Some(json!({"action": "accept", "content": {"question_0": "Postgres"}})), None] {
+            let pending = tokio::spawn({
+                let (acp, session) = (acp.clone(), session.clone());
+                async move { acp.prompt("mock", &session, "ask").await }
+            });
+            let AgentEvent::ElicitationRequested { request_id, params, .. } = next_agent_event(&mut rx, |e| matches!(e, AgentEvent::ElicitationRequested { .. })).await else { unreachable!() };
+            assert_eq!(params["message"], "Which database?");
+            assert_eq!(params["requestedSchema"]["properties"]["question_0"]["oneOf"][0]["const"], "Postgres");
+            let expected = match answer {
+                Some(answer) => {
+                    acp.respond_elicitation("mock", &request_id, answer.clone()).await.unwrap();
+                    answer
+                }
+                // Stopping the turn cancels it, like a permission request.
+                None => {
+                    acp.cancel("mock", &session).await.unwrap();
+                    let AgentEvent::PermissionClosed { request_id: closed, .. } = next_agent_event(&mut rx, |e| matches!(e, AgentEvent::PermissionClosed { .. })).await else { unreachable!() };
+                    assert_eq!(closed, request_id);
+                    json!({"action": "cancel"})
+                }
+            };
+            let reply = next_agent_event(&mut rx, |e| matches!(e, AgentEvent::Notification { params, .. } if params.to_string().contains("Answer:"))).await;
+            let AgentEvent::Notification { params, .. } = reply else { unreachable!() };
+            let text = params["update"]["content"]["text"].as_str().unwrap().trim_start_matches("Answer: ").to_string();
+            assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), expected);
+            pending.await.unwrap().unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn sessions_resume_and_fork_in_another_process() {
+        let Setup { dir: _dir, acp, ws, session, .. } = setup().await;
+        acp.prompt("mock", &session, "one").await.unwrap();
+        acp.prompt("mock", &session, "two").await.unwrap();
+        // Another process of the agent (another thread) finds the session where it is kept.
+        let (events, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let other = AcpRuntime::new(events, ws.clone());
+        other.start(mock_agent()).await.unwrap();
+        other.initialize("mock", PROTOCOL_VERSION).await.unwrap();
+        other.resume_session("mock", &session, ws.root(), &[]).await.unwrap();
+        let forked = other.fork_session("mock", &session, Some("before:1"), ws.root(), &[]).await.unwrap();
+        let forked = forked["sessionId"].as_str().unwrap().to_string();
+        assert_ne!(forked, session);
+        let listed = other.rpc("mock", "session/list", json!({"cwd": ws.root().to_string_lossy()})).await.unwrap();
+        let fork = listed["sessions"].as_array().unwrap().iter().find(|s| s["sessionId"] == forked.as_str()).cloned().unwrap();
+        assert_eq!(fork["title"], "one", "the fork has the conversation before the second message");
+        assert!(other.resume_session("mock", "nope", ws.root(), &[]).await.is_err());
     }
 
     #[tokio::test]

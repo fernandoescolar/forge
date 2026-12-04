@@ -9,6 +9,11 @@ Prompts it understands:
   run <shell command>  -> session/request_permission, then terminal/create + wait + output
   sign in <url>        -> elicitation/create (URL mode, like an MCP server's OAuth), then
                           elicitation/complete once accepted; replies with the action
+  title <text>         -> session_info_update with that title
+  ask                  -> elicitation/create (form mode, like Claude's AskUserQuestion), then
+                          replies with the answer
+  plan                 -> plan_update for a checklist and a subagent's, then plan_removed for
+                          the subagent's (to clients with the `plan` capability)
   tools                -> the tools it listed on the session's HTTP MCP servers (MOCK_MCP=1)
   anything else        -> echoed back as an agent_message_chunk
 
@@ -46,8 +51,11 @@ def mcp_tools(servers):
     return names
 
 
+logged_out = False
+
+
 def authed():
-    return not REQUIRE_AUTH or os.path.exists(AUTH_MARKER)
+    return not logged_out and (not REQUIRE_AUTH or os.path.exists(AUTH_MARKER))
 
 
 if len(sys.argv) > 1 and sys.argv[1] == "--login":
@@ -65,6 +73,46 @@ sessions = {}
 client_capabilities = {}
 next_id = 0
 cancelled = set()
+
+
+def state_file(cwd):
+    """Sessions are kept on disk by folder, as real agents keep them (outside the project):
+    another process of this agent (another thread) can resume, fork or list them."""
+    import hashlib
+    folder = os.path.join(tempfile.gettempdir(), "forge-mock-acp-sessions")
+    os.makedirs(folder, exist_ok=True)
+    # By the agent's own folder too: tests whose projects share a folder don't share sessions.
+    return os.path.join(folder, hashlib.sha1(f"{os.getcwd()}\0{cwd}".encode()).hexdigest() + ".json")
+
+
+def save_sessions(cwd):
+    try:
+        with open(state_file(cwd)) as f:
+            saved = json.load(f)
+    except Exception:
+        saved = {}
+    for sid, s in sessions.items():
+        if s.get("cwd") == cwd:
+            saved[sid] = {"cwd": cwd, "history": s["history"], "title": s.get("title")}
+    for sid in list(saved):
+        if sid not in sessions and saved[sid].get("deleted"):
+            saved.pop(sid)
+    tmp = f"{state_file(cwd)}.{os.getpid()}"
+    with open(tmp, "w") as f:
+        json.dump(saved, f)
+    os.replace(tmp, state_file(cwd))
+
+
+def load_sessions(cwd):
+    """Sessions of `cwd` that another process saved."""
+    try:
+        with open(state_file(cwd)) as f:
+            saved = json.load(f)
+    except Exception:
+        return
+    for sid, s in saved.items():
+        if sid not in sessions:
+            sessions[sid] = {"cwd": s["cwd"], "history": [tuple(h) for h in s["history"]], "title": s.get("title"), "mode": "default"}
 
 
 def send(x):
@@ -99,6 +147,12 @@ def call(method, params):
             return msg.get("result")
         if msg.get("method") == "session/cancel":
             cancelled.add((msg.get("params") or {}).get("sessionId"))
+        if msg.get("method") == "_session/steering":
+            # Steering while the turn waits on the client: the message joins the turn.
+            p = msg.get("params") or {}
+            text = next((b.get("text", "") for b in p.get("prompt") or [] if b.get("type") == "text"), "")
+            sessions.get(p.get("sessionId"), {}).setdefault("steered", []).append(text)
+            send({"jsonrpc": "2.0", "id": msg.get("id"), "result": {"outcome": "injected"}})
     raise SystemExit(0)
 
 
@@ -191,6 +245,24 @@ def prompt(sid, text):
         tools = sessions[sid].get("tools", [])
         say(sid, f"{len(tools)} MCP tools: {', '.join(tools[:5])}")
         return "end_turn"
+    if text.startswith("title "):
+        notify("session/update", {"sessionId": sid, "update": {"sessionUpdate": "session_info_update", "title": text[6:]}})
+        say(sid, "Titled.")
+        return "end_turn"
+    if text == "ask":
+        result = call("elicitation/create", {"mode": "form", "sessionId": sid, "message": "Which database?", "requestedSchema": {"type": "object", "properties": {
+            "question_0": {"type": "string", "title": "Database", "oneOf": [{"const": "Postgres", "title": "Postgres", "description": "Relational"}, {"const": "Redis", "title": "Redis"}]},
+            "question_0_custom": {"type": "string", "title": "Other", "description": "Type your own answer (optional)."}}}})
+        say(sid, "Answer: " + json.dumps(result, sort_keys=True))
+        return "end_turn"
+    if text == "plan":
+        if "plan" in client_capabilities:
+            items = lambda step: [{"content": step, "status": "pending", "priority": "medium"}]
+            notify("session/update", {"sessionId": sid, "update": {"sessionUpdate": "plan_update", "plan": {"type": "items", "planId": "plan", "entries": items("main step")}}})
+            notify("session/update", {"sessionId": sid, "update": {"sessionUpdate": "plan_update", "plan": {"type": "items", "planId": "plan:task-1", "entries": items("sub step")}}})
+            notify("session/update", {"sessionId": sid, "update": {"sessionUpdate": "plan_removed", "planId": "plan:task-1"}})
+        say(sid, "Planned.")
+        return "end_turn"
     if text.startswith("sign in "):
         eid = str(uuid.uuid4())
         result = call("elicitation/create", {"mode": "url", "sessionId": sid, "message": "Authenticate with MCP server mock", "url": text[8:], "elicitationId": eid})
@@ -263,7 +335,10 @@ for line in sys.stdin:
                                  "_meta": {"terminal-auth": {"command": sys.executable, "args": [os.path.abspath(__file__), "--login"], "label": "Mock login",
                                                                  "env": {"MOCK_AUTH_MARKER": AUTH_MARKER}}}}]
             result = {"echoClientCapabilities": client_capabilities, "protocolVersion": params.get("protocolVersion", 1), "agentInfo": {"name": "Forge Mock ACP", "version": "0.2"},
-                      "agentCapabilities": {"loadSession": True, "promptCapabilities": {"image": True}, "mcpCapabilities": {"http": MCP}}, "authMethods": auth_methods}
+                      "agentCapabilities": {"loadSession": True, "promptCapabilities": {"image": True}, "mcpCapabilities": {"http": MCP},
+                                            "sessionCapabilities": {"title": {}, "resume": {}, "close": {}, "delete": {}, "list": {}, "fork": {}},
+                                            "auth": {"logout": {}}},
+                      "authMethods": auth_methods, "_meta": {"steering": {"supported": True}}}
         elif method == "session/new":
             if AUTH_ON_NEW and not authed():
                 raise ValueError("Authentication required")
@@ -288,6 +363,9 @@ for line in sys.stdin:
             text = next((p.get("text", "") for p in blocks if p.get("type") == "text"), "")
             context = [p.get("name") or p.get("uri") for p in blocks if p.get("type") == "resource_link"]
             context += [p["resource"].get("uri") for p in blocks if p.get("type") == "resource"]
+            if (client_capabilities.get("session") or {}).get("cursors") is not None:
+                before = sum(1 for role, _ in sessions[sid]["history"] if role == "user")
+                notify("session/update", {"sessionId": sid, "update": {"sessionUpdate": "cursor_update", "cursorId": f"before:{before}", "capabilities": {"fork": {}}}})
             sessions[sid]["history"].append(("user", text))
             if context:
                 say(sid, "Context: " + ", ".join(context) + "\n\n")
@@ -297,6 +375,10 @@ for line in sys.stdin:
             if images:
                 say(sid, f"Images: {len(images)} ({images[0].get('mimeType')})\n\n")
             stop = prompt(sid, text)
+            steered = sessions[sid].pop("steered", [])
+            if steered:
+                say(sid, "\n\nSteered: " + " | ".join(steered))
+            save_sessions(sessions[sid]["cwd"])
             # Token accounting like real agents report it (ACP session usage): the context
             # grows with the conversation; each turn reports its own tokens.
             turn_in, turn_out = 1200 + 4 * len(text), 300
@@ -308,13 +390,63 @@ for line in sys.stdin:
             result = {"stopReason": stop, "usage": {"totalTokens": turn_in + turn_out, "inputTokens": turn_in, "outputTokens": turn_out, "cachedReadTokens": 800}}
         elif method == "session/load":
             sid = params.get("sessionId")
+            load_sessions(params.get("cwd") or os.getcwd())
             if sid not in sessions:
                 raise ValueError(f"unknown session {sid}")
             for role, text in sessions[sid]["history"]:
                 kind = "user_message_chunk" if role == "user" else "agent_message_chunk"
                 notify("session/update", {"sessionId": sid, "update": {"sessionUpdate": kind, "content": {"type": "text", "text": text}}})
             result = None
+        elif method == "session/resume":
+            sid = params.get("sessionId")
+            load_sessions(params.get("cwd") or os.getcwd())
+            if sid not in sessions:
+                raise ValueError(f"unknown session {sid}")
+            sessions[sid]["resumed"] = True
+            result = {}
+        elif method == "session/fork":
+            load_sessions(params.get("cwd") or os.getcwd())
+            source = sessions.get(params.get("sessionId"))
+            if source is None:
+                raise ValueError(f"unknown session {params.get('sessionId')}")
+            history = list(source["history"])
+            cursor = params.get("cursorId") or ""
+            if cursor.startswith("before:"):
+                keep, users = [], 0
+                for role, text in history:
+                    if role == "user":
+                        if users == int(cursor[7:]):
+                            break
+                        users += 1
+                    keep.append((role, text))
+                history = keep
+            sid = "mock-" + uuid.uuid4().hex[:10]
+            sessions[sid] = {"cwd": params.get("cwd") or source["cwd"], "history": history, "mode": "default", "forkedFrom": params.get("sessionId"), "forkCursor": cursor}
+            save_sessions(sessions[sid]["cwd"])
+            result = {"sessionId": sid, "modes": {"currentModeId": "default", "availableModes": MODES}, "configOptions": config_options(sessions[sid])}
+        elif method == "session/list":
+            cwd = params.get("cwd")
+            if cwd:
+                load_sessions(cwd)
+            result = {"sessions": [{"sessionId": sid, "cwd": s["cwd"], "title": s.get("title") or next((t for r, t in s["history"] if r == "user"), None), "updatedAt": "2026-12-04T10:31:00Z"}
+                                   for sid, s in sessions.items() if not cwd or s["cwd"] == cwd]}
+        elif method in ("session/close", "session/delete"):
+            sid = params.get("sessionId")
+            if method == "session/delete":
+                sessions.pop(sid, None)
+            result = {}
+        elif method == "session/set_title":
+            sessions[params.get("sessionId")]["title"] = params.get("title")
+            result = {}
+        elif method == "logout":
+            logged_out = True
+            notify("_auth/status_update", {"authStatus": {"kind": "none", "label": "Not logged in"}})
+            result = {}
+        elif method == "_session/steering":
+            # No turn running: the client sends it as a prompt.
+            result = {"outcome": "promptRequired", "reason": "noRunningTurn"}
         elif method == "authenticate":
+            logged_out = False
             with open(AUTH_MARKER, "w") as f:
                 f.write("ok")
             result = {}

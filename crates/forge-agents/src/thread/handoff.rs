@@ -18,7 +18,7 @@ impl Thread {
         let to = self.agents[ix].id.clone();
         let requests: Vec<String> = self.entries.iter().filter_map(|e| if let Entry::User(text, _) = e { Some(text.clone()) } else { None }).collect();
         let last_answer = self.entries.iter().rev().find_map(|e| if let Entry::Agent(md) = e { Some(md.read(cx).source().to_string()) } else { None });
-        let plan = self.entries.iter().rev().find_map(|e| if let Entry::Plan(items) = e { Some(items.clone()) } else { None }).unwrap_or_default();
+        let plan = self.entries.iter().rev().find_map(|e| if let Entry::Plan(_, items) = e { Some(items.clone()) } else { None }).unwrap_or_default();
         let changed: Vec<String> = self.changes.iter().map(|c| c.path.strip_prefix(&self.root).unwrap_or(&c.path).display().to_string()).collect();
         self.handoff_context = Some(handoff_summary(&from, &requests, last_answer.as_deref(), &plan, &changed));
         self.disconnect(cx);

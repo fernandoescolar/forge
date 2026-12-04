@@ -79,6 +79,15 @@ pub(crate) fn render_entry(thread: &Thread, handle: &WeakEntity<Thread>, ix: usi
                     .justify_between()
                     .child(h_flex().gap_1p5().child(Icon::new(IconName::Person).size(IconSize::XSmall).color(Color::Accent)).child(Label::new("You").size(LabelSize::Small).color(Color::Accent)))
                     .child(div().flex_1())
+                    .when(thread.can_fork_at(ix), |el| {
+                        el.child(
+                            IconButton::new(("fork-message", ix), IconName::GitBranch)
+                                .icon_size(IconSize::XSmall)
+                                .icon_color(Color::Muted)
+                                .tooltip(Tooltip::text("Fork from here: a new thread that remembers the conversation before this message, with this message to edit"))
+                                .on_click(on_thread(handle, move |thread, _, cx| thread.fork_at(ix, cx))),
+                        )
+                    })
                     .child({
                         let text = text.clone();
                         let files = thread.checkpoint_at(ix).map(|c| c.files.len()).unwrap_or(0);
@@ -175,13 +184,13 @@ pub(crate) fn render_entry(thread: &Thread, handle: &WeakEntity<Thread>, ix: usi
                 .when_some(permission, |el, (request_id, options, resolved, _)| el.child(render_permission_answer(handle, request_id, options, resolved.as_deref())))
                 .into_any_element()
         }
-        Entry::Plan(items) => v_flex()
+        Entry::Plan(id, items) => v_flex()
             .gap_0p5()
             .px_2()
             .py_1()
             .rounded_md()
             .bg(colors.surface_background)
-            .child(Label::new("Plan").size(LabelSize::Small).weight(FontWeight::BOLD))
+            .child(Label::new(if id.starts_with("plan:") { "Subagent's plan" } else { "Plan" }).size(LabelSize::Small).weight(FontWeight::BOLD))
             .children(items.iter().map(|(text, status)| {
                 let (icon, color) = match status.as_str() {
                     "completed" => (IconName::Check, Color::Success),
@@ -271,6 +280,32 @@ pub(crate) fn render_entry(thread: &Thread, handle: &WeakEntity<Thread>, ix: usi
         Entry::Config { changes, state, .. } => render_config(handle, ix, changes, state, cx),
         Entry::Command { command, cwd, state, terminal, exit, .. } => render_command(thread, handle, ix, command, user_markdown, cwd, state, terminal.as_deref(), exit.as_deref(), window, cx),
         Entry::Question { question, options, input, answer, .. } => render_question(handle, ix, question, options, input, answer.as_deref(), cx),
+        Entry::Form { message, fields, error, resolved, .. } => render_form(handle, ix, message, fields, error.as_deref(), resolved.as_deref(), cx),
+        Entry::Sessions(sessions) => v_flex()
+            .gap_0p5()
+            .p_2()
+            .rounded_md()
+            .border_1()
+            .border_color(colors.border)
+            .bg(colors.surface_background)
+            .child(Label::new(format!("{}'s sessions in this folder", thread.agent_label())).size(LabelSize::Small).weight(FontWeight::MEDIUM))
+            .children(sessions.iter().take(30).enumerate().map(|(si, session)| {
+                let (id, title) = (session.id.clone(), session.title.clone());
+                // "2026-12-04T10:31:00Z" → "2026-12-04 10:31".
+                let when = session.updated.as_deref().map(|u| u.chars().take(16).collect::<String>().replace('T', " "));
+                h_flex()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().child(Label::new(title.clone().unwrap_or_else(|| "Untitled session".into())).size(LabelSize::Small).truncate()))
+                    .children(when.map(|w| Label::new(w).size(LabelSize::XSmall).color(Color::Muted)))
+                    .child(
+                        Button::new(("open-agent-session", ix * 100 + si), "Open")
+                            .style(ButtonStyle::Subtle)
+                            .size(ButtonSize::Compact)
+                            .tooltip(Tooltip::text("Open it in a thread of its own"))
+                            .on_click(on_thread(handle, move |t, _, cx| t.open_agent_session(id.clone(), title.clone(), cx))),
+                    )
+            }))
+            .into_any_element(),
         Entry::System(text, color) => h_flex()
             .gap_1p5()
             .items_start()
@@ -502,6 +537,101 @@ fn render_question(handle: &WeakEntity<Thread>, ix: usize, question: &str, optio
         .border_color(if open { cx.theme().status().warning_border } else { colors.border })
         .when(open, |el| el.bg(cx.theme().status().warning_background))
         .child(h_flex().gap_2().items_start().child(Icon::new(IconName::Info).size(IconSize::Small).color(if open { Color::Warning } else { Color::Muted })).child(wrapping(Label::new(question.to_string()).size(LabelSize::Small).weight(FontWeight::MEDIUM))))
+        .child(body)
+        .into_any_element()
+}
+
+/// A form from the agent: each field (options to pick, text to type, a yes/no), then
+/// Submit or Skip; once answered, what was answered.
+fn render_form(handle: &WeakEntity<Thread>, ix: usize, message: &str, fields: &[crate::thread::forms::FormField], error: Option<&str>, resolved: Option<&str>, cx: &App) -> AnyElement {
+    use crate::thread::forms::FieldKind;
+    let colors = cx.theme().colors().clone();
+    let open = resolved.is_none();
+    let header = h_flex()
+        .gap_2()
+        .items_start()
+        .child(Icon::new(IconName::Info).size(IconSize::Small).color(if open { Color::Warning } else { Color::Muted }))
+        .child(wrapping(Label::new(message.to_string()).size(LabelSize::Small).weight(FontWeight::MEDIUM)));
+    let body = match resolved {
+        Some(answer) => h_flex()
+            .gap_1()
+            .items_start()
+            .child(Icon::new(if answer == "Skipped" || answer.starts_with("Cancel") { IconName::Close } else { IconName::Check }).size(IconSize::XSmall).color(Color::Muted))
+            .child(wrapping(Label::new(answer.to_string()).size(LabelSize::Small).color(Color::Muted)))
+            .into_any_element(),
+        None => v_flex()
+            .gap_2()
+            .children(fields.iter().enumerate().map(|(fi, field)| {
+                let id = ix * 1000 + fi * 50;
+                let control = match &field.kind {
+                    FieldKind::Choice { options, multi, picked } => h_flex()
+                        .gap_1()
+                        .flex_wrap()
+                        .children(options.iter().enumerate().map(|(oi, option)| {
+                            let on = picked.contains(&oi);
+                            let icon = match (*multi, on) {
+                                (_, true) => IconName::Check,
+                                (true, false) => IconName::SquarePlus,
+                                (false, false) => IconName::Circle,
+                            };
+                            let mut button = Button::new(("form-option", id + oi), option.title.clone())
+                                .style(if on { ButtonStyle::Filled } else { ButtonStyle::Outlined })
+                                .start_icon(Icon::new(icon).size(IconSize::XSmall))
+                                .on_click(on_thread(handle, move |t, _, cx| t.pick_form_option(ix, fi, oi, cx)));
+                            if let Some(d) = &option.description {
+                                button = button.tooltip(Tooltip::text(d.clone()));
+                            }
+                            button
+                        }))
+                        .into_any_element(),
+                    FieldKind::Flag(on) => Button::new(("form-flag", id), if *on { "Yes" } else { "No" })
+                        .style(if *on { ButtonStyle::Filled } else { ButtonStyle::Outlined })
+                        .start_icon(Icon::new(if *on { IconName::Check } else { IconName::Close }).size(IconSize::XSmall))
+                        .on_click(on_thread(handle, move |t, _, cx| t.pick_form_option(ix, fi, 0, cx)))
+                        .into_any_element(),
+                    FieldKind::Text { input, .. } => div()
+                        .id(("form-input", id))
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .border_1()
+                        .border_color(colors.border)
+                        .bg(colors.editor_background)
+                        // Enter sends the form.
+                        .on_action({
+                            let handle = handle.clone();
+                            move |_: &menu::Confirm, _, cx| {
+                                handle.update(cx, |t, cx| t.answer_form(ix, true, cx)).ok();
+                            }
+                        })
+                        .child(input.clone())
+                        .into_any_element(),
+                };
+                // With one question, the message is the question: its description would repeat it.
+                let description = field.description.clone().filter(|d| d != message && !matches!(field.kind, FieldKind::Text { .. }));
+                v_flex()
+                    .gap_0p5()
+                    .when_some(field.title.clone(), |el, title| el.child(Label::new(if field.required { format!("{title} *") } else { title }).size(LabelSize::XSmall).color(Color::Muted)))
+                    .when_some(description, |el, d| el.child(wrapping(Label::new(d).size(LabelSize::Small))))
+                    .child(control)
+            }))
+            .when_some(error.map(str::to_string), |el, e| el.child(Label::new(e).size(LabelSize::XSmall).color(Color::Error)))
+            .child(
+                h_flex()
+                    .gap_1()
+                    .child(Button::new(("form-submit", ix), "Submit").style(ButtonStyle::Filled).on_click(on_thread(handle, move |t, _, cx| t.answer_form(ix, true, cx))))
+                    .child(Button::new(("form-skip", ix), "Skip").style(ButtonStyle::Subtle).tooltip(Tooltip::text("Let the agent decide")).on_click(on_thread(handle, move |t, _, cx| t.answer_form(ix, false, cx)))),
+            )
+            .into_any_element(),
+    };
+    v_flex()
+        .gap_1p5()
+        .p_2()
+        .rounded_md()
+        .border_1()
+        .border_color(if open { cx.theme().status().warning_border } else { colors.border })
+        .when(open, |el| el.bg(cx.theme().status().warning_background))
+        .child(header)
         .child(body)
         .into_any_element()
 }

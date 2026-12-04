@@ -22,7 +22,7 @@ use theme::ActiveTheme as _;
 use ui::StyledTypography as _;
 use ui::{
     Button, ButtonCommon as _, ButtonLike, ButtonSize, ButtonStyle, Clickable as _, Color, ContextMenu, Disableable as _, Icon, IconButton, IconName,
-    IconSize, Label, LabelCommon as _, LabelSize, PopoverMenu, Toggleable as _, Tooltip, WithScrollbar as _, h_flex, v_flex,
+    IconSize, Label, LabelCommon as _, LabelSize, PopoverMenu, Toggleable as _, Tooltip, VisibleOnHover as _, WithScrollbar as _, h_flex, v_flex,
 };
 use workspace::{
     Workspace,
@@ -320,6 +320,8 @@ pub struct ThreadView {
     follow_review: Option<(usize, crate::diff::DiffView)>,
     follow_paused: bool,
     follow_hidden: bool,
+    /// The title being edited in the header (Enter renames the thread, Escape leaves it).
+    renaming: Option<Entity<Editor>>,
     /// The changed-files list under the conversation is open (it is, until folded).
     changes_open: bool,
     /// The review tab this thread opened last: the next one takes its place.
@@ -442,6 +444,7 @@ impl ThreadView {
             // As the user left it last: closing the follow pane turns following off for
             // the threads after, "Follow agent" back on.
             follow_hidden: !follow_by_default(cx),
+            renaming: None,
             changes_open: true,
             review: None,
             toggled: HashSet::new(),
@@ -481,11 +484,40 @@ impl ThreadView {
                 cx.notify();
             }
             ThreadEvent::ShowChanges(focus) => this.open_review(focus.clone(), window, cx),
+            ThreadEvent::Fork { record, cursor, input } => {
+                let (record, cursor, input) = ((**record).clone(), cursor.clone(), input.clone());
+                this.open_in_new_thread(window, cx, move |t, cx| t.start_fork(record, cursor, input, cx));
+            }
+            ThreadEvent::OpenAgentSession { agent_id, session_id, title } => {
+                // One Forge saved opens with its conversation as saved; another is loaded.
+                let saved = thread.read(cx).history().into_iter().find(|s| s.session_id == *session_id);
+                let (agent_id, session_id, title) = (agent_id.clone(), session_id.clone(), title.clone());
+                match saved {
+                    Some(summary) => this.open_in_new_thread(window, cx, move |t, cx| t.open_session(&summary, cx)),
+                    None => this.open_in_new_thread(window, cx, move |t, cx| t.import_session(agent_id, session_id, title, cx)),
+                }
+            }
         })
     }
 
     pub fn thread(&self) -> &Entity<Thread> {
         &self.thread
+    }
+
+    /// A new thread tab, set up by `setup` and then connected (once this view is done
+    /// updating: adding a tab reads the others).
+    fn open_in_new_thread(&mut self, window: &mut Window, cx: &mut Context<Self>, setup: impl FnOnce(&mut Thread, &mut Context<Thread>) + 'static) {
+        let workspace = self.workspace.clone();
+        window.defer(cx, move |window, cx| {
+            workspace
+                .update(cx, |ws, cx| {
+                    let thread = cx.new(|cx| Thread::new(ws, None, window, cx));
+                    thread.update(cx, setup);
+                    add_thread(ws, thread.clone(), window, cx);
+                    thread.update(cx, |t, cx| t.connect(window, cx));
+                })
+                .ok();
+        });
     }
 
     /// Repaints every second while the agent works, so its working time stays current.
@@ -1034,6 +1066,39 @@ impl ThreadView {
         cx.notify();
     }
 
+    /// Edits the thread's title in the header.
+    fn start_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let title = self.thread.read(cx).title().unwrap_or_default();
+        let editor = cx.new(|cx| {
+            let mut editor = Editor::single_line(window, cx);
+            editor.set_text(title, window, cx);
+            editor.select_all(&editor::actions::SelectAll, window, cx);
+            editor
+        });
+        // Clicking elsewhere keeps what was typed.
+        cx.subscribe_in(&editor, window, |this, _, event: &EditorEvent, window, cx| {
+            if matches!(event, EditorEvent::Blurred) {
+                this.finish_rename(true, window, cx);
+            }
+        })
+        .detach();
+        editor.focus_handle(cx).focus(window, cx);
+        self.renaming = Some(editor);
+        cx.notify();
+    }
+
+    fn finish_rename(&mut self, keep: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.renaming.take() else { return };
+        if keep {
+            let title = editor.read(cx).text(cx);
+            if Some(title.trim()) != self.thread.read(cx).title().as_deref() {
+                self.thread.update(cx, |t, cx| t.rename(title, cx));
+            }
+        }
+        self.input.focus_handle(cx).focus(window, cx);
+        cx.notify();
+    }
+
     fn cancel(&mut self, _: &Cancel, _: &mut Window, cx: &mut Context<Self>) {
         self.thread.update(cx, |t, cx| t.cancel(cx));
     }
@@ -1052,27 +1117,30 @@ impl ThreadView {
         // another one, which carries on with a summary of it.
         let started = status != Status::Disconnected;
         let can_pick = !matches!(status, Status::Busy | Status::Connecting) && agents.len() > 1;
+        let can_sign_out = thread.can_sign_out() && status != Status::Connecting;
+        let can_list = thread.can_list_sessions() && status == Status::Ready;
+        let can_fork = thread.can_fork_thread();
         let agent = PopoverMenu::new("thread-agent")
             .trigger(
                 ButtonLike::new("thread-agent-trigger")
                     .style(ButtonStyle::Subtle)
-                    .disabled(!can_pick)
+                    .disabled(!can_pick && !can_sign_out && !can_list && !can_fork)
                     .child(
                         h_flex()
                             .gap_1()
                             .child(Icon::from_path("icons/forge_agents.svg").size(IconSize::XSmall).color(Color::Accent))
                             .child(Label::new(agent_label).size(LabelSize::Small))
-                            .when(can_pick, |el| el.child(Icon::new(IconName::ChevronDown).size(IconSize::XSmall).color(Color::Muted))),
+                            .when(can_pick || can_sign_out || can_list || can_fork, |el| el.child(Icon::new(IconName::ChevronDown).size(IconSize::XSmall).color(Color::Muted))),
                     )
                     .tooltip(Tooltip::text(if started { "The agent this thread talks to: hand it to another one" } else { "The agent this thread talks to" })),
             )
             .menu(move |window, cx| {
                 let (agents, handle) = (agents.clone(), handle.clone());
                 Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
-                    if started {
+                    if started && can_pick {
                         menu = menu.header("Continue with another agent");
                     }
-                    for (i, id) in agents {
+                    for (i, id) in agents.into_iter().filter(|_| can_pick) {
                         if started && i == current {
                             continue;
                         }
@@ -1081,6 +1149,27 @@ impl ThreadView {
                             handle
                                 .update(cx, |t, cx| if started { t.hand_off(i, window, cx) } else { t.select_agent(i, cx) })
                                 .ok();
+                        });
+                    }
+                    if can_fork || can_list {
+                        menu = menu.when(can_pick, |m| m.separator());
+                    }
+                    if can_fork {
+                        let handle = handle.clone();
+                        menu = menu.entry("Fork This Thread", None, move |_, cx| {
+                            handle.update(cx, |t, cx| t.fork_thread(cx)).ok();
+                        });
+                    }
+                    if can_list {
+                        let handle = handle.clone();
+                        menu = menu.entry("Open One of Its Sessions…", None, move |_, cx| {
+                            handle.update(cx, |t, cx| t.list_agent_sessions(cx)).ok();
+                        });
+                    }
+                    if can_sign_out {
+                        let handle = handle.clone();
+                        menu = menu.when(can_pick || can_list || can_fork, |m| m.separator()).entry("Sign out", None, move |_, cx| {
+                            handle.update(cx, |t, cx| t.sign_out(cx)).ok();
                         });
                     }
                     menu
@@ -1097,7 +1186,33 @@ impl ThreadView {
                 h_flex()
                     .gap_2()
                     .min_w_0()
-                    .child(Label::new(title).weight(FontWeight::SEMIBOLD).truncate())
+                    .group("thread-title")
+                    .child(match self.renaming.clone() {
+                        Some(editor) => div()
+                            .id("thread-title-input")
+                            .w(px(320.))
+                            .px_1()
+                            .rounded_sm()
+                            .border_1()
+                            .border_color(colors.border_focused)
+                            .bg(colors.editor_background)
+                            .on_action(cx.listener(|this, _: &menu::Confirm, window, cx| this.finish_rename(true, window, cx)))
+                            .on_action(cx.listener(|this, _: &menu::Cancel, window, cx| this.finish_rename(false, window, cx)))
+                            .child(editor)
+                            .into_any_element(),
+                        None => h_flex()
+                            .gap_1()
+                            .min_w_0()
+                            .child(Label::new(title).weight(FontWeight::SEMIBOLD).truncate())
+                            .child(
+                                IconButton::new("thread-rename", IconName::Pencil)
+                                    .icon_size(IconSize::XSmall)
+                                    .tooltip(Tooltip::text("Rename thread"))
+                                    .visible_on_hover("thread-title")
+                                    .on_click(cx.listener(|this, _, window, cx| this.start_rename(window, cx))),
+                            )
+                            .into_any_element(),
+                    })
                     .child(div().px_2().rounded_full().bg(colors.element_background).child(Label::new(summary).size(LabelSize::XSmall).color(color))),
             )
             .child(
@@ -1224,6 +1339,7 @@ impl ThreadView {
         let has_text = !self.input.read(cx).text(cx).trim().is_empty();
         let can_send = matches!(status, Status::Ready | Status::Disconnected) && has_text;
         let queued: Vec<String> = self.thread.read(cx).queue.iter().map(|q| q.text.clone()).collect();
+        let steers = self.thread.read(cx).steers();
         let handle = self.thread.downgrade();
         let input = self.input.clone();
         let queue = (!queued.is_empty()).then(|| {
@@ -1241,7 +1357,7 @@ impl ThreadView {
                     .child(
                         IconButton::new(("queued-now", ix), IconName::Send)
                             .icon_size(IconSize::XSmall)
-                            .tooltip(Tooltip::text("Send now (stops the current turn)"))
+                            .tooltip(Tooltip::text(if steers { "Send now (the agent reads it during this turn)" } else { "Send now (stops the current turn)" }))
                             .on_click(move |_, _, cx| {
                                 h1.update(cx, |t, cx| t.send_queued_now(ix, cx)).ok();
                             }),
@@ -3153,6 +3269,145 @@ mod tests {
         assert_eq!(closed, Some((Some(String::new()), true)), "the card closed");
         assert_eq!(answer.await.unwrap(), Err("The user cancelled the turn before answering.".to_string()));
         wait_for(cx, &thread, "the turn to end", |t| t.status() == Status::Ready).await;
+    }
+
+    /// A thread with the mock agent, connected (permissions: `mode`).
+    async fn connected_mock_thread(tmp: &std::path::Path, mode: crate::permissions::PermissionMode, cx: &mut TestAppContext) -> (Entity<Thread>, Entity<ThreadView>, VisualTestContext) {
+        let mut agent = mock_auth_agent(&tmp.join("unused"));
+        agent.env.retain(|(key, _)| key != "MOCK_REQUIRE_AUTH");
+        agent.cwd = Some(tmp.to_path_buf());
+        let config = crate::config::AgentsConfig { agent_ignore_files: crate::config::default_agent_ignore_files(), instructions_files: crate::config::default_instructions_files(), agents: vec![agent], review_writes: false, verify_changes: false, mcp_servers: vec![], tool_timeout_seconds: None, default_agent: None, permissions: crate::permissions::Permissions { mode, ..Default::default() } };
+        let (thread, view, mut cx) = thread_tab(config, tmp.join("history"), cx).await;
+        thread.update_in(&mut cx, |t, window, cx| t.connect(window, cx));
+        wait_for(&mut cx, &thread, "the connection", |t| t.status() == Status::Ready).await;
+        (thread, view, cx)
+    }
+
+    async fn ask_and_wait(cx: &mut VisualTestContext, thread: &Entity<Thread>, text: &str) {
+        let before = thread.read_with(cx, |t, _| t.entries.len());
+        thread.update_in(cx, |t, window, cx| t.ask(text.into(), window, cx));
+        wait_for(cx, thread, text, |t| t.status() == Status::Ready && t.entries.len() > before).await;
+    }
+
+    fn answered(thread: &Entity<Thread>, cx: &mut VisualTestContext, text: &str) -> bool {
+        thread.read_with(cx, |t, cx| t.entries.iter().any(|e| matches!(e, Entry::Agent(md) if md.read(cx).source().contains(text))))
+    }
+
+    /// The agent's title, renaming, plans by id, a form and signing out.
+    #[gpui::test]
+    async fn titles_plans_forms_and_signing_out(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let tmp = tempfile::tempdir().unwrap();
+        let (thread, view, mut cx) = connected_mock_thread(tmp.path(), crate::permissions::PermissionMode::Ask, cx).await;
+        let cx = &mut cx;
+
+        ask_and_wait(cx, &thread, "title Fix the parser").await;
+        assert_eq!(thread.read_with(cx, |t, _| t.title()), Some("Fix the parser".into()), "the agent's title");
+        thread.update(cx, |t, cx| t.rename("  My   name ".into(), cx));
+        assert_eq!(thread.read_with(cx, |t, _| t.title()), Some("My name".into()), "the user's title wins");
+
+        ask_and_wait(cx, &thread, "plan").await;
+        let plans: Vec<(String, Vec<(String, String)>)> = thread.read_with(cx, |t, _| t.entries.iter().filter_map(|e| if let Entry::Plan(id, items) = e { Some((id.clone(), items.clone())) } else { None }).collect());
+        assert_eq!(plans, vec![("plan".to_string(), vec![("main step".to_string(), "pending".to_string())])], "the subagent's plan came and went");
+
+        thread.update_in(cx, |t, window, cx| t.ask("ask".into(), window, cx));
+        wait_for(cx, &thread, "the form", |t| t.entries.iter().any(|e| matches!(e, Entry::Form { resolved: None, .. }))).await;
+        draw(&view, cx);
+        let ix = thread.read_with(cx, |t, _| t.entries.iter().position(|e| matches!(e, Entry::Form { .. })).unwrap());
+        thread.update(cx, |t, cx| {
+            t.pick_form_option(ix, 0, 0, cx);
+            t.answer_form(ix, true, cx);
+        });
+        wait_for(cx, &thread, "the answer", |t| t.status() == Status::Ready).await;
+        assert!(answered(&thread, cx, r#"Answer: {"action": "accept", "content": {"question_0": "Postgres"}}"#));
+        let resolved = thread.read_with(cx, |t, _| match &t.entries[ix] {
+            Entry::Form { resolved, .. } => resolved.clone(),
+            _ => None,
+        });
+        assert_eq!(resolved.as_deref(), Some("Database: Postgres"));
+
+        assert!(thread.read_with(cx, |t, _| t.can_sign_out()));
+        thread.update(cx, |t, cx| t.sign_out(cx));
+        wait_for(cx, &thread, "the sign-out", |t| t.entries.iter().any(|e| matches!(e, Entry::System(text, _) if text.starts_with("Signed out of")))).await;
+    }
+
+    /// "Send now" while the agent works adds the message to the turn instead of stopping it.
+    #[gpui::test]
+    async fn sends_messages_into_the_running_turn(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let tmp = tempfile::tempdir().unwrap();
+        let (thread, _view, mut cx) = connected_mock_thread(tmp.path(), crate::permissions::PermissionMode::Ask, cx).await;
+        let cx = &mut cx;
+        thread.update_in(cx, |t, window, cx| t.ask("write out.txt hi".into(), window, cx));
+        wait_for(cx, &thread, "the permission request", |t| t.entries.iter().any(|e| matches!(e, Entry::Permission { resolved: None, .. }))).await;
+        thread.update(cx, |t, cx| t.enqueue("and use tabs".into(), None, vec![], cx));
+        assert!(thread.read_with(cx, |t, _| t.steers()));
+        thread.update(cx, |t, cx| t.send_queued_now(0, cx));
+        assert!(thread.read_with(cx, |t, _| t.queue.is_empty() && t.status() == Status::Busy), "sent, and the turn goes on");
+        wait_for(cx, &thread, "the agent to take it", |t| t.steering_in_flight == 0).await;
+        let request = thread.read_with(cx, |t, _| t.entries.iter().find_map(|e| match e {
+            Entry::Permission { request_id, resolved: None, .. } => Some(request_id.clone()),
+            _ => None,
+        }));
+        // (The test project has no folder to write in.)
+        thread.update(cx, |t, cx| t.answer_permission(request.unwrap(), Some(("reject".into(), "No".into())), cx));
+        wait_for(cx, &thread, "the turn's end", |t| t.status() == Status::Ready).await;
+        assert!(answered(&thread, cx, "Steered: and use tabs"));
+        assert!(thread.read_with(cx, |t, _| t.entries.iter().any(|e| matches!(e, Entry::User(text, _) if text == "and use tabs"))));
+    }
+
+    /// Forking before a message, and opening one of the agent's sessions Forge didn't save.
+    #[gpui::test]
+    async fn forks_and_opens_the_agents_sessions(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let tmp = tempfile::tempdir().unwrap();
+        let (thread, view, mut cx) = connected_mock_thread(tmp.path(), crate::permissions::PermissionMode::Ask, cx).await;
+        let cx = &mut cx;
+        ask_and_wait(cx, &thread, "one").await;
+        ask_and_wait(cx, &thread, "two").await;
+        let second = thread.read_with(cx, |t, _| t.entries.iter().position(|e| matches!(e, Entry::User(text, _) if text == "two")).unwrap());
+        assert!(thread.read_with(cx, |t, _| t.can_fork_at(second)), "the agent said where the session stood");
+        draw(&view, cx);
+        thread.update(cx, |t, cx| t.fork_at(second, cx));
+        let workspace = view.read_with(cx, |v, _| v.workspace.upgrade().unwrap());
+        let views = |cx: &mut VisualTestContext| workspace.read_with(cx, |ws, cx| ws.items_of_type::<ThreadView>(cx).collect::<Vec<_>>());
+        cx.run_until_parked();
+        let fork_view = views(cx).into_iter().find(|v| v != &view).expect("a thread for the fork");
+        let fork = fork_view.read_with(cx, |v, _| v.thread.clone());
+        wait_for(cx, &fork, "the fork", |t| t.status() == Status::Ready).await;
+        let (users, forked) = fork.read_with(cx, |t, _| {
+            let users: Vec<String> = t.entries.iter().filter_map(|e| if let Entry::User(text, _) = e { Some(text.clone()) } else { None }).collect();
+            (users, t.entries.iter().any(|e| matches!(e, Entry::System(text, _) if text.starts_with("Forked the session"))))
+        });
+        assert_eq!(users, ["one"], "the conversation before the message");
+        assert!(forked);
+        assert_eq!(fork_view.read_with(cx, |v, cx| v.input.read(cx).text(cx)), "two", "the message to edit");
+
+        // The whole thread, for agents that don't say where each message starts too.
+        assert!(thread.read_with(cx, |t, _| t.can_fork_thread()));
+        thread.update(cx, |t, cx| t.fork_thread(cx));
+        cx.run_until_parked();
+        let whole = views(cx).into_iter().map(|v| v.read_with(cx, |v, _| v.thread.clone())).find(|t| t != &thread && t != &fork).expect("a thread for the whole fork");
+        wait_for(cx, &whole, "the whole fork", |t| t.status() == Status::Ready).await;
+        let users: Vec<String> = whole.read_with(cx, |t, _| t.entries.iter().filter_map(|e| if let Entry::User(text, _) = e { Some(text.clone()) } else { None }).collect());
+        assert_eq!(users, ["one", "two"]);
+        ask_and_wait(cx, &whole, "three").await;
+        assert!(answered(&whole, cx, "Echo: three"), "the fork goes on");
+        let known = [thread.clone(), fork.clone(), whole.clone()];
+
+        // The fork is one of the agent's sessions now: open it from the list.
+        thread.update(cx, |t, cx| t.list_agent_sessions(cx));
+        wait_for(cx, &thread, "the sessions", |t| t.entries.iter().any(|e| matches!(e, Entry::Sessions(_)))).await;
+        draw(&view, cx);
+        let fork_id = fork.read_with(cx, |t, _| t.session_id().unwrap().to_string());
+        let listed = thread.read_with(cx, |t, _| t.entries.iter().find_map(|e| if let Entry::Sessions(s) = e { Some(s.clone()) } else { None }).unwrap());
+        let entry = listed.iter().find(|s| s.id == fork_id).expect("the fork is listed");
+        thread.update(cx, |t, cx| t.open_agent_session(entry.id.clone(), entry.title.clone(), cx));
+        cx.run_until_parked();
+        let opened = views(cx).into_iter().map(|v| v.read_with(cx, |v, _| v.thread.clone())).find(|t| !known.contains(t)).expect("a thread for the session");
+        wait_for(cx, &opened, "the session to open", |t| t.status() == Status::Ready).await;
+        assert!(opened.read_with(cx, |t, cx| t.entries.iter().any(|e| matches!(e, Entry::Agent(md) if md.read(cx).source().contains("Echo: one")))), "its history is in the thread");
+        assert_eq!(opened.read_with(cx, |t, _| t.session_id().map(str::to_string)), Some(fork_id));
     }
 
     /// A page the agent asks the user to open (an MCP server's sign-in): opened in the

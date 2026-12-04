@@ -12,11 +12,22 @@ use std::{
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "entry", rename_all = "snake_case")]
 pub enum RecordEntry {
-    User { text: String, context: Vec<String> },
+    User {
+        text: String,
+        context: Vec<String>,
+        /// Where the agent's session stood before this message (`cursor_update`), to fork it there.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cursor: Option<String>,
+    },
     Agent { text: String },
     Thought { text: String },
     Tool { title: String, kind: String, status: String },
-    Plan { items: Vec<(String, String)> },
+    Plan {
+        items: Vec<(String, String)>,
+        /// Older records have none: the agent's checklist.
+        #[serde(default = "checklist_plan")]
+        id: String,
+    },
     System { text: String },
 }
 
@@ -28,6 +39,12 @@ pub struct SessionRecord {
     pub agent_name: Option<String>,
     pub project_root: PathBuf,
     pub title: String,
+    /// The title the user gave the thread, which wins over the agent's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_title: Option<String>,
+    /// The title the agent gave the session (ACP `session_info_update`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_title: Option<String>,
     pub started_at: u64,
     pub updated_at: u64,
     pub entries: Vec<RecordEntry>,
@@ -153,13 +170,17 @@ pub fn relative_time(then: u64, now: u64) -> String {
     }
 }
 
+fn checklist_plan() -> String {
+    crate::thread::CHECKLIST_PLAN.to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn record(id: &str, root: &Path, updated_at: u64, first: &str) -> SessionRecord {
         let entries = vec![
-            RecordEntry::User { text: first.into(), context: vec!["a.rs".into()] },
+            RecordEntry::User { text: first.into(), context: vec!["a.rs".into()], cursor: None },
             RecordEntry::Agent { text: "**ok**".into() },
             RecordEntry::Tool { title: "Run ls".into(), kind: "execute".into(), status: "completed".into() },
         ];
@@ -169,6 +190,8 @@ mod tests {
             agent_name: None,
             project_root: root.into(),
             title: title_for(&entries),
+            user_title: None,
+            agent_title: None,
             started_at: updated_at,
             updated_at,
             entries,
@@ -203,7 +226,7 @@ mod tests {
     fn titles_and_times() {
         assert_eq!(title_for(&[]), "Empty session");
         let long = "x".repeat(100);
-        assert_eq!(title_for(&[RecordEntry::User { text: format!("{long}\nmore"), context: vec![] }]).chars().count(), 81);
+        assert_eq!(title_for(&[RecordEntry::User { text: format!("{long}\nmore"), context: vec![], cursor: None }]).chars().count(), 81);
         assert_eq!(relative_time(100, 100), "just now");
         assert_eq!(relative_time(0, 7200), "2 h ago");
         assert_eq!(relative_time(0, 90000), "yesterday");

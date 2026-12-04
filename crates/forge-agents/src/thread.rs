@@ -34,6 +34,7 @@ use ui::Color;
 use workspace::Workspace;
 
 mod checks;
+pub(crate) mod forms;
 mod handoff;
 mod permission_requests;
 mod persistence;
@@ -89,7 +90,8 @@ pub(crate) enum Entry {
     /// `parent`: the tool call of the subagent that made it (Claude's Agent/Task), shown in
     /// that call's card instead of a row of its own.
     Tool { id: String, title: String, kind: String, status: String, detail: Option<String>, terminal: Option<String>, diffs: Vec<DiffView>, command: Option<String>, parent: Option<String> },
-    Plan(Vec<(String, String)>),
+    /// A plan the agent keeps (its id: ACP `planId`, "plan" for its checklist) and its steps.
+    Plan(String, Vec<(String, String)>),
     /// `tool_call_id`: the tool call it asks about; its card shows the question when it is
     /// in the thread (instead of a second card).
     Permission { request_id: String, tool_call_id: Option<String>, title: String, options: Vec<PermissionOption>, resolved: Option<String>, diffs: Vec<DiffView> },
@@ -109,6 +111,11 @@ pub(crate) enum Entry {
     /// A question the agent asks (`ask_user`): its options, a box for another answer, and
     /// the answer once given (`None` while waiting; skipped questions answer "").
     Question { question: String, options: Vec<String>, input: Entity<editor::Editor>, answer: Option<String>, reply: Option<oneshot::Sender<crate::forge_mcp::ToolReply>> },
+    /// A form the agent asks the user to fill in (`elicitation/create`); `resolved`: how it
+    /// was answered, once it was. `error`: why the last submit didn't go.
+    Form { request_id: String, message: String, fields: Vec<forms::FormField>, error: Option<String>, resolved: Option<String> },
+    /// The agent's sessions in this folder, to open one (`session/list`).
+    Sessions(Vec<AgentSession>),
     /// An agent's call to a tool an extension offers (`forge.agents.registerTool`), waiting
     /// for the user unless the tool only reads.
     ExtensionTool { tool: forge_ui::agent_tools::AgentTool, args: Value, state: crate::forge_tools::EditState, reply: Option<oneshot::Sender<crate::forge_mcp::ToolReply>> },
@@ -155,6 +162,20 @@ pub enum ThreadEvent {
     ChangesUpdated,
     /// The agent asked to show the user its changes (`show_changes`), at a file if given.
     ShowChanges(Option<PathBuf>),
+    /// The user forked the thread before a message: a new thread with the conversation up
+    /// to there (`record`), whose agent session is forked at `cursor`; `input` is the message.
+    Fork { record: Box<history::SessionRecord>, cursor: Option<String>, input: String },
+    /// The user chose one of the agent's sessions to open (`session/list`).
+    OpenAgentSession { agent_id: String, session_id: String, title: Option<String> },
+}
+
+/// One of the agent's sessions (`session/list`).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct AgentSession {
+    pub id: String,
+    pub title: Option<String>,
+    /// When it last changed, as the agent says (ISO 8601).
+    pub updated: Option<String>,
 }
 
 /// What the agent reported about tokens (ACP `usage_update` and each turn's `usage`;
@@ -396,6 +417,32 @@ pub struct Thread {
     mcp_servers: Vec<Value>,
     /// The configured MCP servers that can't be offered, and why.
     mcp_problems: Vec<String>,
+    /// The title the user gave the thread; it wins over the agent's.
+    user_title: Option<String>,
+    /// The title the agent gave the session (`session_info_update`).
+    agent_title: Option<String>,
+    /// The agent keeps session titles (`sessionCapabilities.title`): renames go to it too.
+    can_set_title: bool,
+    /// The agent takes messages into the turn it is running (`_session/steering`).
+    steering: bool,
+    /// Messages sent into the running turn that the agent hasn't taken yet.
+    pub(crate) steering_in_flight: usize,
+    /// The agent signs out on request (`agentCapabilities.auth.logout`).
+    can_logout: bool,
+    /// What the agent can do with sessions (`agentCapabilities.sessionCapabilities`: resume,
+    /// fork, list, close, delete…).
+    session_caps: Value,
+    /// Where the agent's session stood before each user message (`cursor_update`), by entry
+    /// index: forking there continues from before that message.
+    pub(crate) cursors: HashMap<usize, String>,
+    /// The session being opened is one of the agent's that Forge didn't save: it is loaded
+    /// with its history replayed into the thread.
+    importing: bool,
+    /// The session to fork when connecting (and the cursor to fork it at), instead of
+    /// starting or resuming one.
+    fork_from: Option<(String, Option<String>)>,
+    /// Text for the input once connected (the message a fork was made before).
+    fork_input: Option<String>,
     /// How long the agent waits for Forge's tools (`AgentsConfig::tool_timeout_seconds`).
     tool_timeout_seconds: Option<u64>,
     /// This thread's place on Forge's own MCP server (`forge_mcp`), for agents that take
@@ -610,6 +657,17 @@ impl Thread {
             accepts_images: false,
             mcp_servers,
             mcp_problems,
+            user_title: None,
+            agent_title: None,
+            can_set_title: false,
+            steering: false,
+            steering_in_flight: 0,
+            can_logout: false,
+            session_caps: Value::Null,
+            cursors: HashMap::new(),
+            importing: false,
+            fork_from: None,
+            fork_input: None,
             tool_timeout_seconds: config.as_ref().and_then(|c| c.tool_timeout_seconds),
             forge_mcp,
             host_port: Default::default(),
@@ -696,17 +754,38 @@ impl Thread {
         &self.workspace
     }
 
-    /// The first thing the user asked, as a title; `None` before that.
+    /// The thread's title: the one the user gave it, else the agent's, else the first thing
+    /// the user asked; `None` before that.
     pub fn title(&self) -> Option<String> {
-        self.entries.iter().find_map(|e| match e {
-            Entry::User(text, _) => Some(text.lines().next().unwrap_or_default().chars().take(60).collect()),
-            _ => None,
+        self.user_title.clone().or_else(|| self.agent_title.clone()).or_else(|| {
+            self.entries.iter().find_map(|e| match e {
+                Entry::User(text, _) => Some(text.lines().next().unwrap_or_default().chars().take(60).collect()),
+                _ => None,
+            })
         })
+    }
+
+    /// Gives the thread the title `title` (empty: back to the agent's or the first message),
+    /// and tells the agent when it keeps session titles (`session/set_title`).
+    pub fn rename(&mut self, title: String, cx: &mut Context<Self>) {
+        let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+        self.user_title = (!title.is_empty()).then(|| title.clone());
+        if let (Some((agent, session)), true, false) = (self.connected.clone(), self.can_set_title, title.is_empty()) {
+            let rt = self.runtime.clone();
+            Tokio::spawn(cx, async move {
+                if let Err(e) = rt.rpc(&agent, "session/set_title", json!({ "sessionId": session, "title": title })).await {
+                    log::warn!("couldn't rename {agent}'s session: {e}");
+                }
+            })
+            .detach();
+        }
+        self.persist(cx);
+        self.changed(cx);
     }
 
     /// Writes waiting for the user's decision.
     pub fn pending_reviews(&self) -> usize {
-        self.entries.iter().filter(|e| matches!(e, Entry::Review { reply: Some(_), .. } | Entry::Permission { resolved: None, .. } | Entry::Commit { reply: Some(_), .. } | Entry::Push { reply: Some(_), .. } | Entry::LspEdit { reply: Some(_), .. } | Entry::ExtensionTool { reply: Some(_), .. } | Entry::ForgeTool { reply: Some(_), .. } | Entry::Remember { reply: Some(_), .. } | Entry::Config { reply: Some(_), .. } | Entry::Command { state: crate::forge_tools::EditState::Waiting, .. } | Entry::Question { answer: None, .. })).count()
+        self.entries.iter().filter(|e| matches!(e, Entry::Review { reply: Some(_), .. } | Entry::Permission { resolved: None, .. } | Entry::Commit { reply: Some(_), .. } | Entry::Push { reply: Some(_), .. } | Entry::LspEdit { reply: Some(_), .. } | Entry::ExtensionTool { reply: Some(_), .. } | Entry::ForgeTool { reply: Some(_), .. } | Entry::Remember { reply: Some(_), .. } | Entry::Config { reply: Some(_), .. } | Entry::Command { state: crate::forge_tools::EditState::Waiting, .. } | Entry::Question { answer: None, .. } | Entry::Form { resolved: None, .. })).count()
     }
 
     /// Where the agent last read or wrote.
@@ -836,9 +915,15 @@ impl Thread {
         self.auth_pending = None;
         self.status = Status::Connecting;
         let resume = self.resume.take();
-        self.replaying = resume.is_some();
+        // An imported session's history is the thread's: its replay is shown.
+        self.replaying = resume.is_some() && !self.importing;
+        let importing = self.importing;
+        let fork_from = self.fork_from.take();
         let restart = std::mem::take(&mut self.restart_keeping_transcript);
         if resume.is_none() && !restart {
+            self.user_title = None;
+            self.agent_title = None;
+            self.cursors.clear();
             self.entries.clear();
             self.checkpoints.clear();
             self.started_at = history::now();
@@ -927,10 +1012,24 @@ impl Thread {
                         mcp.push(server);
                     }
                     let can_load = init.pointer("/agentCapabilities/loadSession").and_then(Value::as_bool).unwrap_or(false);
-                    if let (Some(sid), true) = (resume_id, can_load) {
+                    let can = |what: &str| init.pointer(&format!("/agentCapabilities/sessionCapabilities/{what}")).is_some_and(|v| !v.is_null());
+                    let answer = |sid: &str, setup: &Value, how: &str| json!({ "sessionId": sid, "resumed": how, "modes": setup.get("modes").cloned().unwrap_or_default(), "configOptions": setup.get("configOptions").cloned().unwrap_or_default() });
+                    if let (Some((source, cursor)), true) = (&fork_from, can("fork")) {
+                        let forked = rt.fork_session(&id, source, cursor.as_deref(), &root, &mcp).await?;
+                        let sid = forked.get("sessionId").and_then(Value::as_str).ok_or_else(|| anyhow::anyhow!("agent returned no sessionId: {forked}"))?.to_string();
+                        return anyhow::Ok((init.clone(), answer(&sid, &forked, "forked")));
+                    }
+                    if let Some(sid) = resume_id {
+                        // Without replaying what the thread already shows, when the agent can.
                         // Agents may not know the session anymore (e.g. it was restarted); fall back.
-                        if let Ok(loaded) = rt.load_session(&id, &sid, &root, &mcp).await {
-                            return anyhow::Ok((init, json!({ "sessionId": sid, "resumed": true, "modes": loaded.get("modes").cloned().unwrap_or_default(), "configOptions": loaded.get("configOptions").cloned().unwrap_or_default() })));
+                        if can("resume")
+                            && !importing
+                            && let Ok(resumed) = rt.resume_session(&id, &sid, &root, &mcp).await
+                        {
+                            return anyhow::Ok((init.clone(), answer(&sid, &resumed, "resumed")));
+                        }
+                        if can_load && let Ok(loaded) = rt.load_session(&id, &sid, &root, &mcp).await {
+                            return anyhow::Ok((init.clone(), answer(&sid, &loaded, if importing { "imported" } else { "resumed" })));
                         }
                     }
                     let session = rt.new_session(&id, &root, &mcp).await?;
@@ -945,7 +1044,7 @@ impl Thread {
                 this.replaying = false;
                 match result.and_then(|(init, session)| {
                     let sid = session.get("sessionId").and_then(Value::as_str).ok_or_else(|| anyhow::anyhow!("agent returned no sessionId: {session}"))?;
-                    let resumed = session.get("resumed").and_then(Value::as_bool).unwrap_or(false);
+                    let resumed = session.get("resumed").and_then(Value::as_str).map(str::to_string);
                     Ok((init, sid.to_string(), resumed, session.get("modes").cloned().unwrap_or_default(), parse_config_options(session.get("configOptions"))))
                 }) {
                     Ok((init, sid, resumed, modes, config_options)) => {
@@ -955,19 +1054,29 @@ impl Thread {
                         this.agent_name = init.pointer("/agentInfo/name").and_then(Value::as_str).map(str::to_string);
                         this.embedded_context = init.pointer("/agentCapabilities/promptCapabilities/embeddedContext").and_then(Value::as_bool).unwrap_or(false);
                         this.accepts_images = init.pointer("/agentCapabilities/promptCapabilities/image").and_then(Value::as_bool).unwrap_or(false);
+                        this.steering = init.pointer("/_meta/steering/supported").and_then(Value::as_bool).unwrap_or(false);
+                        this.can_logout = init.pointer("/agentCapabilities/auth/logout").is_some_and(|v| !v.is_null());
+                        this.can_set_title = init.pointer("/agentCapabilities/sessionCapabilities/title").is_some_and(|v| !v.is_null());
+                        this.session_caps = init.pointer("/agentCapabilities/sessionCapabilities").cloned().unwrap_or_default();
+                        this.importing = false;
                         this.forge_tools = this.forge_mcp.is_some() && init.pointer("/agentCapabilities/mcpCapabilities/http").and_then(Value::as_bool).unwrap_or(false);
                         this.connected = Some((id.clone(), sid));
                         this.first_prompt = true;
                         // Needs the connection: it changes the session's mode.
                         this.apply_policy_mode(cx);
-                        // A resumed session got them with its first message.
-                        this.rules_sent = resumed;
+                        // A resumed (or forked) session got them with its first message.
+                        this.rules_sent = resumed.is_some();
                         this.status = Status::Ready;
                         let name = this.agent_name.clone().unwrap_or(id);
-                        match (resumed, this.entries.iter().any(|e| matches!(e, Entry::User(..)))) {
-                            (true, _) => this.system(format!("Resumed the session with {name}."), Color::Success),
-                            (false, true) => this.system(format!("{name} can't resume that session; started a new one (the conversation above is for reference only)."), Color::Warning),
-                            (false, false) => this.system(format!("Connected to {name}."), Color::Success),
+                        match (resumed.as_deref(), this.entries.iter().any(|e| matches!(e, Entry::User(..)))) {
+                            (Some("forked"), _) => this.system(format!("Forked the session with {name}: it remembers the conversation above, and the thread you forked goes on apart."), Color::Success),
+                            (Some("imported"), _) => this.system(format!("Opened {name}'s session."), Color::Success),
+                            (Some(_), _) => this.system(format!("Resumed the session with {name}."), Color::Success),
+                            (None, true) => this.system(format!("{name} can't resume that session; started a new one (the conversation above is for reference only)."), Color::Warning),
+                            (None, false) => this.system(format!("Connected to {name}."), Color::Success),
+                        }
+                        if let Some(text) = this.fork_input.take() {
+                            cx.emit(ThreadEvent::RestoreInput(text));
                         }
                         let unsupported: Vec<String> = this
                             .mcp_servers
@@ -978,7 +1087,7 @@ impl Thread {
                         for problem in this.mcp_problems.clone().into_iter().chain(unsupported) {
                             this.system(problem, Color::Warning);
                         }
-                        if this.forge_tools && !resumed && !other_shell_hooks.is_empty() {
+                        if this.forge_tools && resumed.is_none() && !other_shell_hooks.is_empty() {
                             this.system(
                                 format!(
                                     "Your own Claude Code hooks change shell commands too ({}). Forge's hook runs commands such as `cat`, `grep` or `cargo test` through its tools, and when both change the same command, Claude Code doesn't say which change wins: if the agent's commands skip Forge's tools, turn those hooks off while working in Forge.",
@@ -1000,6 +1109,7 @@ impl Thread {
                     }
                     Err(e) => {
                         this.status = Status::Disconnected;
+                        this.importing = false;
                         this.system(format!("Could not connect: {e:#}"), Color::Error);
                         if let Some(init) = initialized.lock().unwrap().take() {
                             this.auth_methods = parse_auth_methods(&init, &spec_for_auth);
@@ -1022,16 +1132,34 @@ impl Thread {
 
     pub fn disconnect(&mut self, cx: &mut Context<Self>) {
         self.persist(cx);
-        self.stop_agent(cx);
+        self.stop_agent(false, cx);
         self.status = Status::Disconnected;
         self.changed(cx);
     }
 
-    /// Stops the agent's process (it gets a moment to exit on its own).
-    fn stop_agent(&mut self, cx: &mut Context<Self>) {
-        if let Some((id, _)) = self.connected.take() {
+    /// Whether the agent can do `what` with sessions (`sessionCapabilities`).
+    pub(crate) fn session_can(&self, what: &str) -> bool {
+        self.session_caps.get(what).is_some_and(|v| !v.is_null())
+    }
+
+    /// Stops the agent's process (it gets a moment to exit on its own), first closing its
+    /// session, or deleting it (`delete`), when the agent can.
+    pub(super) fn stop_agent(&mut self, delete: bool, cx: &mut Context<Self>) {
+        if let Some((id, session)) = self.connected.take() {
             let rt = self.runtime.clone();
+            let method = match (delete, self.session_can("delete"), self.session_can("close")) {
+                (true, true, _) => Some("session/delete"),
+                (_, _, true) => Some("session/close"),
+                _ => None,
+            };
             Tokio::spawn(cx, async move {
+                if let Some(method) = method {
+                    match tokio::time::timeout(std::time::Duration::from_secs(5), rt.rpc(&id, method, json!({ "sessionId": session }))).await {
+                        Ok(Err(e)) => log::warn!("{method} failed for {id}: {e}"),
+                        Err(_) => log::warn!("{method} took too long for {id}"),
+                        Ok(Ok(_)) => {}
+                    }
+                }
                 if let Err(e) = rt.stop(&id).await {
                     log::warn!("couldn't stop {id}: {e}");
                 }
@@ -1058,55 +1186,7 @@ impl Thread {
             return false;
         }
         let Some((agent, session)) = self.connected.clone() else { return false };
-        // `/name …` for one of the user's prompts sends the prompt; the thread shows what was typed.
-        let prompt = crate::library::expand_prompt(&text, &self.root);
-        let sent = prompt.as_ref().map(|(_, expanded)| expanded.clone()).unwrap_or_else(|| text.clone());
-        let mut files: Vec<(PathBuf, Option<u32>)> = Vec::new();
-        let mut specials: Vec<String> = Vec::new();
-        let kept = crate::agent_ignore::AgentIgnore::load(&self.root);
-        let mut withheld = Vec::new();
-        for mention in resolve_mentions(&sent, &self.root) {
-            match mention {
-                // Kept from agents: not sent, and the thread says so.
-                Mention::Path { path, .. } if kept.denies(&path) => withheld.push(path.strip_prefix(&self.root).unwrap_or(&path).display().to_string()),
-                Mention::Path { path, line } => files.push((path, line)),
-                Mention::Special(name) => specials.push(name),
-            }
-        }
-        let mut labels: Vec<String> = files
-            .iter()
-            .map(|(p, line)| {
-                let rel = p.strip_prefix(&self.root).unwrap_or(p).to_string_lossy().into_owned();
-                match line {
-                    Some(line) => format!("{rel}:{line}"),
-                    None => rel,
-                }
-            })
-            .collect();
-        labels.extend(specials.iter().map(|s| format!("@{s}")));
-        if !withheld.is_empty() {
-            self.system(format!("Not sent to the agent: {} (kept from agents: secrets, or listed in {}).", withheld.join(", "), crate::agent_ignore::files_text()), Color::Warning);
-        }
-        if let Some((prompt, _)) = &prompt {
-            labels.insert(0, format!("prompt {}", prompt.path.strip_prefix(&self.root).unwrap_or(&prompt.path).display()));
-        }
-        let images = if images.is_empty() || self.accepts_images {
-            images
-        } else {
-            self.system(format!("{} doesn't take images; sent without them.", self.agent_label()), Color::Warning);
-            vec![]
-        };
-        labels.extend((1..=images.len()).map(|i| format!("image {i}")));
-        if let Some(a) = &active {
-            labels.push(a.label(&self.root));
-        }
-        let mut blocks = prompt_blocks(&sent, &files, active.as_ref(), self.embedded_context, &self.root);
-        for image in &images {
-            use base64::Engine as _;
-            let data = base64::engine::general_purpose::STANDARD.encode(&image.bytes);
-            blocks.push(serde_json::json!({ "type": "image", "mimeType": image.format.mime_type(), "data": data }));
-        }
-        let extras = crate::context::gather(&specials, self.workspace.clone(), self.project.clone(), self.root.clone(), cx);
+        let (mut labels, mut blocks, extras) = self.prompt_parts(&text, active.as_ref(), images, cx);
         let rules = (!self.rules_sent).then(|| crate::rules::load(<dyn fs::Fs>::global(cx), self.disk(cx), self.root.clone(), crate::rules::user_file(), self.instructions_files()));
         if !self.rules_sent && self.forge_tools {
             blocks.push(json!({ "type": "text", "text": crate::forge_mcp::instructions(&self.root) }));
@@ -1192,6 +1272,63 @@ impl Thread {
         true
     }
 
+    /// What a message sends: the labels the thread shows under it, its content blocks
+    /// (the text, the files it mentions, the active file, images) and the context its
+    /// `@` specials ask for (gathered in the background).
+    fn prompt_parts(&mut self, text: &str, active: Option<&ActiveContext>, images: Vec<Arc<gpui::Image>>, cx: &mut Context<Self>) -> (Vec<String>, Vec<Value>, gpui::Task<Vec<Value>>) {
+        let text = text.to_string();
+        // `/name …` for one of the user's prompts sends the prompt; the thread shows what was typed.
+        let prompt = crate::library::expand_prompt(&text, &self.root);
+        let sent = prompt.as_ref().map(|(_, expanded)| expanded.clone()).unwrap_or_else(|| text.clone());
+        let mut files: Vec<(PathBuf, Option<u32>)> = Vec::new();
+        let mut specials: Vec<String> = Vec::new();
+        let kept = crate::agent_ignore::AgentIgnore::load(&self.root);
+        let mut withheld = Vec::new();
+        for mention in resolve_mentions(&sent, &self.root) {
+            match mention {
+                // Kept from agents: not sent, and the thread says so.
+                Mention::Path { path, .. } if kept.denies(&path) => withheld.push(path.strip_prefix(&self.root).unwrap_or(&path).display().to_string()),
+                Mention::Path { path, line } => files.push((path, line)),
+                Mention::Special(name) => specials.push(name),
+            }
+        }
+        let mut labels: Vec<String> = files
+            .iter()
+            .map(|(p, line)| {
+                let rel = p.strip_prefix(&self.root).unwrap_or(p).to_string_lossy().into_owned();
+                match line {
+                    Some(line) => format!("{rel}:{line}"),
+                    None => rel,
+                }
+            })
+            .collect();
+        labels.extend(specials.iter().map(|s| format!("@{s}")));
+        if !withheld.is_empty() {
+            self.system(format!("Not sent to the agent: {} (kept from agents: secrets, or listed in {}).", withheld.join(", "), crate::agent_ignore::files_text()), Color::Warning);
+        }
+        if let Some((prompt, _)) = &prompt {
+            labels.insert(0, format!("prompt {}", prompt.path.strip_prefix(&self.root).unwrap_or(&prompt.path).display()));
+        }
+        let images = if images.is_empty() || self.accepts_images {
+            images
+        } else {
+            self.system(format!("{} doesn't take images; sent without them.", self.agent_label()), Color::Warning);
+            vec![]
+        };
+        labels.extend((1..=images.len()).map(|i| format!("image {i}")));
+        if let Some(a) = &active {
+            labels.push(a.label(&self.root));
+        }
+        let mut blocks = prompt_blocks(&sent, &files, active, self.embedded_context, &self.root);
+        for image in &images {
+            use base64::Engine as _;
+            let data = base64::engine::general_purpose::STANDARD.encode(&image.bytes);
+            blocks.push(serde_json::json!({ "type": "image", "mimeType": image.format.mime_type(), "data": data }));
+        }
+        let extras = crate::context::gather(&specials, self.workspace.clone(), self.project.clone(), self.root.clone(), cx);
+        (labels, blocks, extras)
+    }
+
     /// Opens `path` at `line` (zero-based).
     pub(crate) fn open_at(&self, path: PathBuf, line: u32, window: &mut Window, cx: &mut Context<Self>) {
         let Some(workspace) = self.workspace.upgrade() else { return };
@@ -1221,8 +1358,15 @@ impl Thread {
         removed
     }
 
-    /// Sends a queued message now: it goes first and the current turn stops.
+    /// Sends a queued message now: into the running turn, for agents that take it there,
+    /// else it goes first and the current turn stops.
     pub(crate) fn send_queued_now(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if self.status == Status::Busy && self.steering && ix < self.queue.len() {
+            let item = self.queue.remove(ix);
+            self.steer(item, cx);
+            self.changed(cx);
+            return;
+        }
         if ix < self.queue.len() {
             let item = self.queue.remove(ix);
             self.queue.insert(0, item);
@@ -1233,6 +1377,77 @@ impl Thread {
             self.send_next_queued(cx);
         }
         self.changed(cx);
+    }
+
+    /// Whether "send now" adds a queued message to the running turn instead of stopping it.
+    pub fn steers(&self) -> bool {
+        self.steering && self.status == Status::Busy
+    }
+
+    /// Sends `item` into the turn the agent is running (`_session/steering`). If the turn
+    /// ended meanwhile, or the agent refuses, it goes back first in the queue.
+    fn steer(&mut self, item: Queued, cx: &mut Context<Self>) {
+        let Some((agent, session)) = self.connected.clone() else { return };
+        let Queued { text, active, images } = item;
+        let (labels, mut blocks, extras) = self.prompt_parts(&text, active.as_ref(), images.clone(), cx);
+        self.entries.push(Entry::User(text.clone(), labels));
+        self.last_news = std::time::Instant::now();
+        self.steering_in_flight += 1;
+        let rt = self.runtime.clone();
+        cx.spawn(async move |this, cx| {
+            blocks.extend(extras.await);
+            // Only into a running turn: with none, the message is sent as usual.
+            let params = json!({ "sessionId": session, "prompt": blocks, "_meta": { "steering": { "idleBehavior": "promptRequired" } } });
+            let result = Tokio::spawn_result(cx, async move { Ok(rt.rpc(&agent, "_session/steering", params).await?) }).await;
+            this.update(cx, |this, cx| {
+                this.steering_in_flight -= 1;
+                let outcome = result.as_ref().ok().and_then(|r| r.get("outcome")).and_then(Value::as_str).unwrap_or_default().to_string();
+                if outcome == "injected" || outcome == "startedNewTurn" {
+                    return;
+                }
+                if let Err(e) = &result {
+                    log::warn!("couldn't add the message to the turn: {e:#}");
+                }
+                // Not taken: the message waits for the turn's end again.
+                if let Some(ix) = this.entries.iter().rposition(|e| matches!(e, Entry::User(t, _) if *t == text)) {
+                    this.entries.remove(ix);
+                }
+                this.queue.insert(0, Queued { text, active, images });
+                this.send_next_queued(cx);
+                this.changed(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Whether the agent can be signed out from here.
+    pub fn can_sign_out(&self) -> bool {
+        self.can_logout && self.connected.is_some()
+    }
+
+    /// Signs the agent out (ACP `logout`); the sign-in card offers to sign in again.
+    pub fn sign_out(&mut self, cx: &mut Context<Self>) {
+        let Some((agent, _)) = self.connected.clone() else { return };
+        let rt = self.runtime.clone();
+        let task = Tokio::spawn_result(cx, async move { Ok(rt.rpc(&agent, "logout", json!({})).await?) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                let name = this.agent_label();
+                match result {
+                    Ok(_) => {
+                        this.system(format!("Signed out of {name}."), Color::Muted);
+                        this.warned_auth = true;
+                        this.show_auth("Sign in again to keep using it.", cx);
+                    }
+                    Err(e) => this.system(format!("Couldn't sign out of {name}: {e:#}"), Color::Error),
+                }
+                this.changed(cx);
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn send_next_queued(&mut self, cx: &mut Context<Self>) {
@@ -1302,6 +1517,7 @@ impl Thread {
             Entry::Config { changes, reply: Some(_), .. } => Some(format!("change {}", crate::configure::summary(changes))),
             Entry::Command { command, state: crate::forge_tools::EditState::Waiting, .. } => Some(format!("run `{command}`")),
             Entry::Question { question, answer: None, .. } => Some(format!("answer \"{question}\"")),
+            Entry::Form { resolved: None, .. } => Some("answer the agent's questions".to_string()),
             _ => None,
         });
         if let Some(title) = waiting {
@@ -1471,8 +1687,25 @@ impl Thread {
                     self.answer_permission(request_id, Some((option_id, reason)), cx);
                 }
             }
+            AgentEvent::ElicitationRequested { agent_id, request_id, params }
+                if ours(&agent_id) && params.get("sessionId").and_then(Value::as_str).is_some_and(|s| self.side_sessions.contains_key(s) || self.usage_session.as_deref() == Some(s)) =>
+            {
+                // Hidden sessions only answer questions: nobody to ask.
+                self.respond_form(request_id, json!({ "action": "cancel" }), cx);
+            }
+            AgentEvent::ElicitationRequested { agent_id, request_id, params } if ours(&agent_id) => {
+                self.flush_typing(window, cx);
+                self.add_form(request_id, &params, window, cx);
+            }
             AgentEvent::PermissionClosed { agent_id, request_id, reason } if ours(&agent_id) => {
                 self.git_redirects.remove(&request_id);
+                for entry in &mut self.entries {
+                    if let Entry::Form { request_id: r, resolved: resolved @ None, .. } = entry
+                        && *r == request_id
+                    {
+                        *resolved = Some(reason.clone());
+                    }
+                }
                 for entry in &mut self.entries {
                     if let Entry::Permission { request_id: r, resolved, .. } = entry
                         && *r == request_id
@@ -1706,18 +1939,32 @@ impl Thread {
                     self.refresh_plan_usage(cx);
                 }
             }
-            "plan" => {
-                let items = u
-                    .get("entries")
-                    .and_then(Value::as_array)
-                    .map(|xs| {
-                        xs.iter()
-                            .map(|e| (e.get("content").and_then(Value::as_str).unwrap_or_default().to_string(), e.get("status").and_then(Value::as_str).unwrap_or("pending").to_string()))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                set_plan(&mut self.entries, items);
+            // The one plan of agents that keep one.
+            "plan" => set_plan(&mut self.entries, CHECKLIST_PLAN, plan_items(u.get("entries"))),
+            // Agents that keep several (a subagent's checklist apart from the main one) update
+            // each by its id. A Markdown plan (an approved plan-mode plan) is already in its
+            // tool call's card.
+            "plan_update" => {
+                let plan = u.get("plan").unwrap_or(&Value::Null);
+                if plan.get("type").and_then(Value::as_str) == Some("items") {
+                    let id = plan.get("planId").and_then(Value::as_str).unwrap_or(CHECKLIST_PLAN);
+                    set_plan(&mut self.entries, id, plan_items(plan.get("entries")));
+                }
             }
+            // Where the session stands before the message just sent: forking there
+            // continues from before it.
+            "cursor_update" => {
+                let forkable = u.pointer("/capabilities/fork").is_some_and(|v| !v.is_null());
+                if let (true, Some(cursor), Some(ix)) = (forkable, u.get("cursorId").and_then(Value::as_str), self.entries.iter().rposition(|e| matches!(e, Entry::User(..)))) {
+                    self.cursors.entry(ix).or_insert_with(|| cursor.to_string());
+                }
+            }
+            "session_info_update" => {
+                if let Some(title) = u.get("title").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()) {
+                    self.agent_title = Some(title.to_string());
+                }
+            }
+            "plan_removed" => remove_plan(&mut self.entries, u.get("planId").and_then(Value::as_str).unwrap_or(CHECKLIST_PLAN)),
             _ => {}
         }
     }
@@ -1763,12 +2010,35 @@ fn url_host(url: &str) -> &str {
     url.split_once("://").map_or(url, |(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or(rest))
 }
 
-fn set_plan(entries: &mut Vec<Entry>, items: Vec<(String, String)>) {
-    let turn_start = entries.iter().rposition(|e| matches!(e, Entry::User(..))).map_or(0, |ix| ix + 1);
-    match entries[turn_start..].iter().position(|e| matches!(e, Entry::Plan(_))) {
-        Some(ix) => entries[turn_start + ix] = Entry::Plan(items),
-        None => entries.push(Entry::Plan(items)),
+/// The id of an agent's main plan (its checklist), as Claude Code's adapter names it.
+pub(crate) const CHECKLIST_PLAN: &str = "plan";
+
+/// The plan `id` of the current turn is now `items`: in place, or a new entry.
+fn set_plan(entries: &mut Vec<Entry>, id: &str, items: Vec<(String, String)>) {
+    match turn_plan(entries, id) {
+        Some(ix) => entries[ix] = Entry::Plan(id.to_string(), items),
+        None => entries.push(Entry::Plan(id.to_string(), items)),
     }
+}
+
+/// The plan `id` of the current turn goes (the agent dropped it).
+fn remove_plan(entries: &mut Vec<Entry>, id: &str) {
+    if let Some(ix) = turn_plan(entries, id) {
+        entries.remove(ix);
+    }
+}
+
+fn turn_plan(entries: &[Entry], id: &str) -> Option<usize> {
+    let turn_start = entries.iter().rposition(|e| matches!(e, Entry::User(..))).map_or(0, |ix| ix + 1);
+    entries[turn_start..].iter().position(|e| matches!(e, Entry::Plan(i, _) if i == id)).map(|ix| turn_start + ix)
+}
+
+/// A plan's steps from ACP `entries`: (text, status).
+fn plan_items(entries: Option<&Value>) -> Vec<(String, String)> {
+    entries
+        .and_then(Value::as_array)
+        .map(|xs| xs.iter().map(|e| (e.get("content").and_then(Value::as_str).unwrap_or_default().to_string(), e.get("status").and_then(Value::as_str).unwrap_or("pending").to_string())).collect())
+        .unwrap_or_default()
 }
 
 /// `text` without stray `<think>` and `</think>` tags: a local model run with its thinking
@@ -1784,7 +2054,7 @@ fn without_think_tags(text: &str) -> String {
 
 #[cfg(test)]
 mod plan_tests {
-    use super::{Entry, set_plan, without_think_tags};
+    use super::{CHECKLIST_PLAN, Entry, remove_plan, set_plan, without_think_tags};
 
     fn plan(step: &str) -> Vec<(String, String)> {
         vec![(step.into(), "pending".into())]
@@ -1793,18 +2063,28 @@ mod plan_tests {
     #[test]
     fn updates_the_turns_plan_in_place() {
         let mut entries = vec![Entry::User("one".into(), vec![]), Entry::System("a".into(), ui::Color::Muted)];
-        set_plan(&mut entries, plan("first"));
+        set_plan(&mut entries, CHECKLIST_PLAN, plan("first"));
         entries.push(Entry::System("b".into(), ui::Color::Muted));
-        set_plan(&mut entries, plan("second"));
+        set_plan(&mut entries, CHECKLIST_PLAN, plan("second"));
         assert_eq!(entries.len(), 4, "the plan didn't move");
-        assert!(matches!(&entries[2], Entry::Plan(items) if items == &plan("second")));
+        assert!(matches!(&entries[2], Entry::Plan(_, items) if items == &plan("second")));
         assert!(matches!(&entries[3], Entry::System(text, _) if text == "b"));
 
         // The next turn keeps the old plan in the transcript and gets a new one.
         entries.push(Entry::User("two".into(), vec![]));
-        set_plan(&mut entries, plan("third"));
-        assert!(matches!(&entries[2], Entry::Plan(items) if items == &plan("second")));
-        assert!(matches!(entries.last(), Some(Entry::Plan(items)) if items == &plan("third")));
+        set_plan(&mut entries, CHECKLIST_PLAN, plan("third"));
+        assert!(matches!(&entries[2], Entry::Plan(_, items) if items == &plan("second")));
+        assert!(matches!(entries.last(), Some(Entry::Plan(_, items)) if items == &plan("third")));
+
+        // A subagent's checklist is a plan of its own; dropping it leaves the main one.
+        set_plan(&mut entries, "plan:task-1", plan("sub"));
+        set_plan(&mut entries, CHECKLIST_PLAN, plan("fourth"));
+        assert_eq!(entries.iter().filter(|e| matches!(e, Entry::Plan(..))).count(), 3);
+        remove_plan(&mut entries, "plan:task-1");
+        assert!(matches!(entries.last(), Some(Entry::Plan(id, items)) if id == CHECKLIST_PLAN && items == &plan("fourth")));
+        remove_plan(&mut entries, CHECKLIST_PLAN);
+        assert!(matches!(&entries[2], Entry::Plan(_, items) if items == &plan("second")), "only the turn's plan goes");
+        assert!(!matches!(entries.last(), Some(Entry::Plan(..))));
     }
     #[test]
     fn drops_stray_think_tags() {
