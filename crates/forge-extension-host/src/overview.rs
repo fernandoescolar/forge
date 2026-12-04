@@ -192,6 +192,7 @@ impl ExtensionsPanel {
                 .child(Indicator::dot().color(Color::Warning))
                 .child(Label::new(match reason {
                     crate::host::Inactive::Incompatible(_) => "Incompatible",
+                    crate::host::Inactive::Disabled => "Disabled",
                 }).size(LabelSize::XSmall).color(Color::Warning))
         } else if errors.is_empty() {
             h_flex().gap_1().child(Indicator::dot().color(Color::Success)).child(Label::new("Running").size(LabelSize::XSmall).color(Color::Muted))
@@ -219,7 +220,8 @@ impl ExtensionsPanel {
             .child(self.actions_menu(index, extension, origin));
 
         let update = crate::browse::update_for(&extension.id, cx);
-        let mut card = v_flex().id(("forge-extension-card", index)).gap_2().p_2().rounded_md().border_1().border_color(colors.border_variant).bg(colors.surface_background).child(header);
+        let dimmed = host.inactive_reason(&extension.id).is_some();
+        let mut card = v_flex().id(("forge-extension-card", index)).when(dimmed, |el| el.opacity(0.7)).gap_2().p_2().rounded_md().border_1().border_color(colors.border_variant).bg(colors.surface_background).child(header);
         if let Some(description) = &extension.description {
             card = card.child(Label::new(description.clone()).size(LabelSize::Small).color(Color::Muted));
         }
@@ -294,7 +296,7 @@ impl ExtensionsPanel {
             .trigger(IconButton::new(("forge-ext-actions-button", index), IconName::Ellipsis).icon_size(IconSize::Small).tooltip(Tooltip::text("Actions")))
             .menu(move |window, cx| {
                 let (host, id, name, path) = (host.clone(), id.clone(), name.clone(), path.clone());
-                Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
+                Some(ContextMenu::build(window, cx, move |mut menu, _, cx| {
                     let (reload_host, reload_id) = (host.clone(), id.clone());
                     menu = menu.entry("Reload", None, move |_, cx| {
                         reload_host.update(cx, |h, cx| {
@@ -306,6 +308,19 @@ impl ExtensionsPanel {
                     if has_settings {
                         let page = format!("ext:{id}");
                         menu = menu.entry("Settings", None, move |window, cx| window.dispatch_action(Box::new(forge_ui::OpenSettingsPage { page: page.clone() }), cx));
+                    }
+                    let (toggle_host, toggle_id) = (host.clone(), id.clone());
+                    let disabled = toggle_host.read(cx).inactive_reason(&id) == Some(&crate::host::Inactive::Disabled);
+                    menu = menu.entry(if disabled { "Enable" } else { "Disable" }, None, move |_, cx| {
+                        toggle_host.update(cx, |h, cx| {
+                            if let Err(e) = h.set_enabled(&toggle_id, disabled, cx) {
+                                h.errors.push(format!("{toggle_id}: {e:#}"));
+                            }
+                        })
+                    });
+                    let registry = crate::browse::RegistryState::global(cx);
+                    if let Some(entry) = registry.read(cx).entry(&id).cloned() {
+                        menu = menu.entry("Install Another Version…", None, move |window, cx| crate::browse::open_details(entry.clone(), window, cx));
                     }
                     let export_id = id.clone();
                     menu = menu.entry("Export as Package…", None, move |_, cx| crate::install::export(&export_id, cx));
@@ -360,6 +375,15 @@ impl Render for ExtensionsPanel {
                         .disabled(loading)
                         .tooltip(Tooltip::text("Read the registry again"))
                         .on_click(cx.listener(|this, _, _, cx| this.registry.update(cx, |r, cx| r.refresh(cx)))),
+                )
+            })
+            .when(self.view == View::Installed && !crate::browse::available_updates(cx).is_empty(), |el| {
+                el.child(
+                    Button::new("forge-ext-update-all", "Update All")
+                        .style(ButtonStyle::Subtle)
+                        .size(ButtonSize::Compact)
+                        .start_icon(Icon::new(IconName::Download).size(IconSize::XSmall))
+                        .on_click(|_, _, cx| crate::browse::update_all(cx)),
                 )
             })
             .child(Self::install_menu());

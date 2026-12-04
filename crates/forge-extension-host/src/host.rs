@@ -6,7 +6,7 @@ use crate::{
     js::{FromJs, JsHost, ToJs},
     tree::Tree,
 };
-use anyhow::{Context as _, Result, anyhow};
+use anyhow::{Context as _, Result, anyhow, bail};
 use futures::{StreamExt as _, channel::mpsc};
 use gpui::{AnyWindowHandle, App, AppContext as _, Context, Entity, EventEmitter, Global, Subscription, WeakEntity};
 use serde::Deserialize;
@@ -82,12 +82,15 @@ pub struct InactiveExtension {
 pub enum Inactive {
     /// It needs another version of the extension API (the message says which).
     Incompatible(String),
+    /// The user turned it off (`extensions.disabled`).
+    Disabled,
 }
 
 impl Inactive {
     pub fn label(&self) -> String {
         match self {
             Inactive::Incompatible(why) => format!("Incompatible: {why}"),
+            Inactive::Disabled => "Disabled: it doesn't run until you enable it.".into(),
         }
     }
 }
@@ -110,6 +113,8 @@ pub struct ExtensionHost {
     pub extensions: Vec<LoadedExtension>,
     /// Extensions found but not running, and why.
     pub inactive: Vec<InactiveExtension>,
+    /// The ids of the extensions the user turned off (`extensions.disabled`).
+    disabled: Vec<String>,
     pub errors: Vec<String>,
     /// The workspace extension calls act on (the most recently focused one).
     pub(crate) workspace: Option<(WeakEntity<Workspace>, AnyWindowHandle)>,
@@ -140,6 +145,15 @@ pub struct ExtensionHost {
 /// Where extension settings are stored: one object, keyed by setting (`notes.sortBy`).
 pub const SETTINGS_FILE: &str = "extensions.json";
 
+/// The setting (in [`SETTINGS_FILE`]) that lists the extensions the user turned off.
+pub const DISABLED_SETTING: &str = "extensions.disabled";
+
+/// The ids of the extensions the user turned off.
+pub fn disabled_extensions() -> Vec<String> {
+    let stored = forge_ui::settings_registry::SettingsFile::Config(SETTINGS_FILE.into()).read();
+    stored.get(DISABLED_SETTING).and_then(Value::as_array).into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect()
+}
+
 const LAYOUT_KEY: &str = "forge-extension-layout";
 
 struct GlobalHost(Entity<ExtensionHost>);
@@ -165,6 +179,7 @@ impl ExtensionHost {
             commands: vec![],
             extensions: vec![],
             inactive: vec![],
+            disabled: if cfg!(test) { vec![] } else { disabled_extensions() },
             errors: vec![],
             workspace: None,
             deferred: vec![],
@@ -221,6 +236,13 @@ impl ExtensionHost {
         if let Err(e) = crate::compat::compatible(ext.engine.as_deref()) {
             log::warn!("not loading extension {}: {e:#}", ext.info.id);
             self.inactive.push(InactiveExtension { info: ext.info, reason: Inactive::Incompatible(format!("{e:#}")) });
+            cx.emit(HostEvent::Changed);
+            cx.notify();
+            return;
+        }
+        if self.disabled.contains(&ext.info.id) {
+            log::info!("extension {} is disabled", ext.info.id);
+            self.inactive.push(InactiveExtension { info: ext.info, reason: Inactive::Disabled });
             cx.emit(HostEvent::Changed);
             cx.notify();
             return;
@@ -430,6 +452,27 @@ impl ExtensionHost {
     /// Extension `id`, running or not.
     pub fn find(&self, id: &str) -> Option<&LoadedExtension> {
         self.extensions.iter().find(|e| e.id == id).or_else(|| self.inactive.iter().find(|i| i.info.id == id).map(|i| &i.info))
+    }
+
+    /// Turns extension `id` off (it stops, and doesn't start again until enabled) or on.
+    pub fn set_enabled(&mut self, id: &str, enabled: bool, cx: &mut Context<Self>) -> Result<()> {
+        self.disabled.retain(|d| d != id);
+        if !enabled {
+            self.disabled.push(id.to_string());
+        }
+        // Tests don't touch the user's settings.
+        if !cfg!(test) {
+            let file = forge_ui::settings_registry::SettingsFile::Config(SETTINGS_FILE.into());
+            let value = (!self.disabled.is_empty()).then(|| Value::from(self.disabled.clone()));
+            file.write(&[DISABLED_SETTING.to_string()], value.as_ref())?;
+        }
+        let extension = self.unload(id, cx).with_context(|| format!("{id} is not loaded"))?;
+        self.errors.retain(|e| !mentions(e, id));
+        match read_manifest(&extension.path)? {
+            Some(discovered) => self.load(discovered, cx),
+            None => bail!("{} is no longer an extension", extension.path.display()),
+        }
+        Ok(())
     }
 
     /// Why extension `id` isn't running, when it was found but isn't.
@@ -1024,6 +1067,41 @@ mod tests {
         });
         assert!(host.update(cx, |h, cx| h.unload("future", cx)).is_some());
         host.read_with(cx, |h, _| assert!(h.inactive.is_empty()));
+    }
+
+    /// Disabling stops an extension and keeps it found; enabling runs it again.
+    #[gpui::test]
+    async fn extensions_can_be_disabled_and_enabled(cx: &mut gpui::TestAppContext) {
+        use std::time::{Duration, Instant};
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            let store = settings::SettingsStore::test(cx);
+            cx.set_global(store);
+        });
+        let tmp = tempfile::tempdir().unwrap();
+        let ext = tmp.path().join("toggled");
+        std::fs::create_dir_all(ext.join("dist")).unwrap();
+        std::fs::write(ext.join("package.json"), r#"{"name":"toggled","forge":{}}"#).unwrap();
+        std::fs::write(ext.join("dist/extension.js"), "var __forgeExtension = { activate() { __forge.modules['@forge-ide/api'].forge.commands.register('toggled.run', 'Run', () => {}); } };").unwrap();
+        let host = cx.update(|cx| ExtensionHost::init(vec![tmp.path().to_path_buf()], cx)).unwrap();
+        let wait_for_commands = |count: usize, cx: &mut gpui::TestAppContext| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while host.read_with(cx, |h, _| h.commands.len()) != count {
+                assert!(Instant::now() < deadline, "expected {count} commands");
+                cx.run_until_parked();
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        wait_for_commands(1, cx);
+        host.update(cx, |h, cx| h.set_enabled("toggled", false, cx)).unwrap();
+        wait_for_commands(0, cx);
+        host.read_with(cx, |h, _| {
+            assert!(h.extensions.is_empty());
+            assert_eq!(h.inactive_reason("toggled"), Some(&Inactive::Disabled));
+        });
+        host.update(cx, |h, cx| h.set_enabled("toggled", true, cx)).unwrap();
+        wait_for_commands(1, cx);
+        host.read_with(cx, |h, _| assert!(h.inactive.is_empty() && h.extensions.len() == 1));
     }
 
     /// `process.exec` writes its input while reading the output (a megabyte through `cat`

@@ -29,11 +29,130 @@ actions!(extensions, [
 /// Set once the user has accepted that extensions run with their permissions.
 const TRUST_KEY: &str = "forge-extensions-registry-trusted";
 
+/// How often the registry is read again for updates.
+const CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(6 * 60 * 60);
+
+/// The setting that installs updates of extensions from the registry without asking.
+pub const AUTO_UPDATE_SETTING: &str = "extensions.autoUpdate";
+/// The setting that names another registry index.
+pub const REGISTRY_SETTING: &str = "extensions.registry";
+
 pub fn init(cx: &mut App) {
     cx.observe_new(|workspace: &mut Workspace, _, _| {
         workspace.register_action(|_, _: &InstallFromRegistry, window, cx| pick_and_install(window, cx));
+        workspace.register_action(|_, _: &UpdateAllExtensions, _, cx| update_all(cx));
     })
     .detach();
+    register_settings(cx);
+}
+
+actions!(extensions, [
+    /// Installs every update the extension registry has for installed extensions.
+    UpdateAllExtensions
+]);
+
+/// The Extensions page in the Settings tab: the registry and automatic updates.
+fn register_settings(cx: &mut App) {
+    use forge_ui::settings_registry::{SettingsFile, SettingsPage, SettingsRegistry};
+    let schema = serde_json::json!({
+        "title": "Extensions",
+        "properties": {
+            AUTO_UPDATE_SETTING: { "type": "boolean", "default": false, "title": "Update automatically", "description": "Install updates of extensions installed from the registry without asking." },
+            REGISTRY_SETTING: { "type": "string", "default": "", "title": "Registry", "description": format!("The extension registry's index.json (a URL or a path). Empty: {}", registry::DEFAULT_INDEX) }
+        }
+    });
+    let page = SettingsPage {
+        id: "extensions".into(),
+        title: "Extensions".into(),
+        file: SettingsFile::Config(crate::host::SETTINGS_FILE.into()),
+        schema,
+        keys: Some(vec![AUTO_UPDATE_SETTING.into(), REGISTRY_SETTING.into()]),
+        defaults: serde_json::json!({ AUTO_UPDATE_SETTING: false, REGISTRY_SETTING: "" }),
+        order: 90,
+        actions: vec![],
+        project_keys: None,
+    };
+    let registry = SettingsRegistry::global(cx);
+    registry.update(cx, |registry, cx| registry.register(page, cx));
+}
+
+/// Reads the registry at startup and every few hours, then installs updates (with
+/// `extensions.autoUpdate`, those of extensions that came from the registry) or offers them.
+pub fn start_update_checks(cx: &mut App) {
+    cx.spawn(async move |cx| {
+        // Let startup finish first.
+        cx.background_executor().timer(std::time::Duration::from_secs(20)).await;
+        loop {
+            cx.update(|cx| {
+                RegistryState::global(cx).update(cx, |r, cx| r.refresh_then(cx, |_, cx| cx.defer(check_updates)));
+            });
+            cx.background_executor().timer(CHECK_EVERY).await;
+        }
+    })
+    .detach();
+}
+
+/// Every update the registry has for extensions here: `(name, candidate)`.
+pub fn available_updates(cx: &App) -> Vec<(String, Candidate)> {
+    let Some(host) = ExtensionHost::global(cx) else { return vec![] };
+    let host = host.read(cx);
+    host.extensions.iter().chain(host.inactive.iter().map(|i| &i.info)).filter_map(|e| update_for(&e.id, cx).map(|c| (e.name.clone(), c))).collect()
+}
+
+fn auto_update_enabled() -> bool {
+    let stored = forge_ui::settings_registry::SettingsFile::Config(crate::host::SETTINGS_FILE.into()).read();
+    stored.get(AUTO_UPDATE_SETTING).and_then(|v| v.as_bool()).unwrap_or(false)
+}
+
+/// Updates already offered, so a check every few hours doesn't offer them again.
+#[derive(Default)]
+struct Offered(HashSet<(String, String)>);
+impl Global for Offered {}
+
+fn check_updates(cx: &mut App) {
+    let updates = available_updates(cx);
+    let Some(host) = ExtensionHost::global(cx) else { return };
+    let mut offer = Vec::new();
+    for (name, candidate) in updates {
+        let from_registry = host.read(cx).find(&candidate.id).and_then(|e| registry::read_source(&e.path)).is_some_and(|s| s.source == registry::SourceKind::Registry);
+        if auto_update_enabled() && from_registry {
+            start_install(name, candidate, cx);
+        } else {
+            offer.push((name, candidate));
+        }
+    }
+    let offered = cx.default_global::<Offered>();
+    offer.retain(|(_, c)| offered.0.insert((c.id.clone(), c.version.version.clone())));
+    if offer.is_empty() {
+        return;
+    }
+    let names: Vec<String> = offer.iter().map(|(name, c)| format!("{name} {}", c.version.version)).collect();
+    let message = match names.as_slice() {
+        [one] => format!("An update is available: {one}."),
+        many => format!("{} extension updates are available: {}.", many.len(), many.join(", ")),
+    };
+    workspace::notifications::show_app_notification(workspace::notifications::NotificationId::named("forge-extension-updates".into()), cx, move |cx| {
+        let message = message.clone();
+        cx.new(move |cx| {
+            workspace::notifications::simple_message_notification::MessageNotification::new(message, cx)
+                .with_title("Extension updates")
+                .primary_message("Update All")
+                .primary_on_click(|_, cx| update_all(cx))
+                .secondary_message("Later")
+                .secondary_on_click(|_, _| {})
+        })
+    });
+}
+
+/// Installs every available update.
+pub fn update_all(cx: &mut App) {
+    let updates = available_updates(cx);
+    if updates.is_empty() {
+        crate::install::show("Every extension is up to date.".into(), cx);
+    }
+    for (name, candidate) in updates {
+        start_install(name, candidate, cx);
+    }
 }
 
 /// The registry as Forge last read it, shared by every window.
@@ -201,6 +320,9 @@ pub fn install(name: String, candidate: Candidate, window: &mut Window, cx: &mut
 
 fn start_install(name: String, candidate: Candidate, cx: &mut App) {
     let registry = RegistryState::global(cx);
+    if registry.read(cx).busy.contains(&candidate.id) {
+        return;
+    }
     let url = registry.update(cx, |r, cx| {
         r.busy.insert(candidate.id.clone());
         cx.notify();

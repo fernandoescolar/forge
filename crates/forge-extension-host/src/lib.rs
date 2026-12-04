@@ -77,6 +77,7 @@ pub fn init(cx: &mut App) {
     if let Err(e) = ExtensionHost::init(extension_dirs(), cx) {
         log::error!("extension host failed to start: {e:#}");
     }
+    browse::start_update_checks(cx);
 }
 
 /// What `init` sets up besides starting the runtime, for tests that start their own host.
