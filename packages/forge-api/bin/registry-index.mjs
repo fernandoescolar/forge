@@ -14,7 +14,7 @@ export function mergeEntry(index, entry) {
   const at = extensions.findIndex((e) => e.id === entry.id);
   const previous = at >= 0 ? extensions[at] : { versions: [] };
   const versions = [...previous.versions.filter((v) => !entry.versions.some((n) => n.version === v.version)), ...entry.versions];
-  const merged = { ...previous, ...entry, versions };
+  const merged = { ...entry, ...previous, ...entry, versions };
   if (at >= 0) extensions[at] = merged;
   else extensions.push(merged);
   extensions.sort((a, b) => a.id.localeCompare(b.id));
