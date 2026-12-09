@@ -8,8 +8,12 @@ import { isAbsolute, relative } from "node:path";
 import type * as acp from "@agentclientprotocol/sdk";
 import type { ToolInfo } from "./agy.js";
 
+// agy 1.5 renamed its file tools (`read_file`, `write_file`, `edit_file`); both sets are known.
 const KINDS: Record<string, acp.ToolKind> = {
   view_file: "read",
+  read_file: "read",
+  write_file: "edit",
+  edit_file: "edit",
   read_resource: "read",
   list_dir: "search",
   find_by_name: "search",
@@ -54,6 +58,24 @@ function realPath(path: string): string {
   }
 }
 
+/**
+ * The plan agy keeps with `update_steps` (its checklist: every step with where it stands),
+ * as an ACP plan; `undefined` for any other tool.
+ */
+export function planEntries(name: string, info: ToolInfo | undefined): acp.PlanEntry[] | undefined {
+  if (name !== "update_steps") return undefined;
+  const steps = info?.parameters?.steps ?? info?.parameters?.Steps;
+  if (!Array.isArray(steps)) return undefined;
+  const entries: acp.PlanEntry[] = [];
+  for (const step of steps as Record<string, unknown>[]) {
+    const content = step?.title ?? step?.Title;
+    if (typeof content !== "string" || !content.trim()) continue;
+    const status = String(step.status ?? step.Status ?? "pending").toLowerCase();
+    entries.push({ content, priority: "medium", status: status === "done" || status === "completed" ? "completed" : status === "in_progress" ? "in_progress" : "pending" });
+  }
+  return entries;
+}
+
 /** A call to an MCP server's tool (agy's `call_mcp_tool`): the server, the tool and its arguments. */
 export function mcpCall(name: string, info: ToolInfo | undefined): { server: string; tool: string; args: Record<string, unknown> } | undefined {
   if (name !== "call_mcp_tool") return undefined;
@@ -69,6 +91,13 @@ export function mcpCall(name: string, info: ToolInfo | undefined): { server: str
 function schemaLookup(path: string): string | undefined {
   const found = /antigravity-cli\/mcp\/([^/]+)\/([^/]+)\.json$/.exec(path);
   return found ? `Look up the ${found[2]} tool (${found[1]})` : undefined;
+}
+
+/** The files a tool works on, for a client to list and follow: not agy's own lookups of MCP tools' schemas. */
+export function toolLocations(info: ToolInfo | undefined): acp.ToolCallLocation[] {
+  return toolPaths(info)
+    .filter((path) => !schemaLookup(path))
+    .map((path) => ({ path }));
 }
 
 /** What the tool call says in a client's list. */

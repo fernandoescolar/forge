@@ -15,7 +15,7 @@ import { hookEnv, shellHookOf, useHook } from "./hooks.js";
 import { useServers } from "./mcp.js";
 import { PermissionServer, alwaysKey, asks, commandOf, proposedDiff, type HookAnswer, type HookInput } from "./permissions.js";
 import { VERSION } from "./version.js";
-import { FileMemory, diffs, mcpCall, outputContent, toolKind, toolPaths, toolTitle } from "./tools.js";
+import { FileMemory, diffs, mcpCall, outputContent, planEntries, toolKind, toolLocations, toolPaths, toolTitle } from "./tools.js";
 
 const START_TIMEOUT_MS = 90_000;
 
@@ -118,6 +118,8 @@ interface Session {
   turn?: Turn;
   /** Files each running edit step is changing, as they were when it started. */
   before: Map<number, Promise<Map<string, string | null>>>;
+  /** The running steps whose checklist (`update_steps`) was sent as the plan. */
+  planned: Set<number>;
   /** Events handled in order: a step's end waits for its start's snapshot. */
   queue: Promise<void>;
   files: FileMemory;
@@ -292,6 +294,7 @@ export class AgyAgent implements acp.Agent {
       hooked: false,
       always: new Set(),
       before: new Map(),
+      planned: new Set(),
       queue: Promise.resolve(),
       files: new FileMemory(),
     };
@@ -490,7 +493,7 @@ export class AgyAgent implements acp.Agent {
         toolCallId: `${session.id}-${input.stepIdx ?? name}`,
         title,
         kind: toolKind(name),
-        locations: toolPaths(info).map((path) => ({ path })),
+        locations: toolLocations(info),
         rawInput,
         content: await proposedDiff(name, args),
         ...(mcp ? { name: `mcp__${mcp.server}__${mcp.tool}` } : {}),
@@ -547,6 +550,18 @@ export class AgyAgent implements acp.Agent {
     const name = step.tool_name;
     const info = step.tool_info;
     const toolCallId = `${sessionId}-${step.step_index}`;
+    // agy's checklist is the session's plan, not a tool call: sent when the step that
+    // carries it is first seen (its arguments are whole by then).
+    const plan = planEntries(name, info);
+    if (plan) {
+      if (step.state !== "ACTIVE") {
+        session.planned.delete(step.step_index);
+      } else if (!session.planned.has(step.step_index)) {
+        session.planned.add(step.step_index);
+        await this.client.sessionUpdate({ sessionId, update: { sessionUpdate: "plan", entries: plan } });
+      }
+      return;
+    }
     const mcp = mcpCall(name, info);
     if (step.state === "ACTIVE") {
       if (session.before.has(step.step_index)) return;
@@ -559,7 +574,7 @@ export class AgyAgent implements acp.Agent {
           title: toolTitle(name, info, session.cwd),
           kind: toolKind(name),
           status: "in_progress",
-          locations: toolPaths(info).map((path) => ({ path })),
+          locations: toolLocations(info),
           rawInput: mcp ? mcp.args : (info?.parameters ?? {}),
           // The MCP tool by the name other agents give it (`mcp__<server>__<tool>`),
           // which clients that offer their own MCP tools recognise.

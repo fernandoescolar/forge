@@ -39,6 +39,8 @@ If the plugin can't be installed, the asking modes fall back to agy's own checks
 
 A new model or effort applies from the next prompt, and so does a mode, except between the two asking modes. `FORGE_AGY_ACP_MODE=acceptEdits` (or `bypassPermissions`, `plan`) makes new sessions start in that mode instead.
 
+agy's checklist (its `update_steps` tool) is sent as the session's plan, not as a tool call, and is never asked about. Its file tools are reads and edits under both their names (`view_file` / `write_to_file` / `replace_file_content` in agy 1.3, `read_file` / `write_file` / `edit_file` in agy 1.5), with the files they touch; agy's own lookups of MCP tools' schemas don't count as files of the project.
+
 Images in prompts are saved to a temporary folder (given to agy with `--add-dir`) and agy looks at them with its `view_file` tool.
 
 ## Limits

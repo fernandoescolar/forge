@@ -10,7 +10,7 @@ import { agyArgs, isAuthError, userMessage } from "../agy.js";
 import { parseModels, promptText, saveImages } from "../agent.js";
 import { hookCommand, hooksJson, pluginName } from "../hooks.js";
 import { alwaysKey, asks, hookAnswer, proposedDiff } from "../permissions.js";
-import { toolKind, toolPaths, toolTitle } from "../tools.js";
+import { planEntries, toolKind, toolLocations, toolPaths, toolTitle } from "../tools.js";
 import { addArgs } from "../mcp.js";
 
 const root = resolve(import.meta.dirname, "../..");
@@ -42,8 +42,28 @@ test("tools become ACP tool calls", () => {
   assert.equal(toolTitle("grep_search", { name: "grep_search", parameters: { Query: "fn main", SearchPath: "/p/src" } }, "/p"), "Search `fn main` in src");
   assert.equal(toolTitle("call_mcp_tool", { name: "call_mcp_tool", parameters: { ServerName: "forge", ToolName: "run_tests", Arguments: {} } }, "/p"), "run_tests (forge)");
   assert.equal(toolTitle("view_file", { name: "view_file", parameters: { AbsolutePath: "/Users/me/.gemini/antigravity-cli/mcp/forge/run_tests.json" } }, "/p"), "Look up the run_tests tool (forge)");
+  // agy 1.5's names for its file tools.
+  const read = { name: "read_file", parameters: { Path: "/p/src/a.rs" } };
+  assert.equal(toolKind("read_file"), "read");
+  assert.deepEqual(toolPaths(read), ["/p/src/a.rs"]);
+  assert.equal(toolTitle("read_file", read, "/p"), "Read src/a.rs");
+  assert.equal(toolTitle("write_file", { name: "write_file", parameters: { Path: "/p/b.rs", Content: "x" } }, "/p"), "Edit b.rs");
+  assert.equal(toolKind("edit_file"), "edit");
+  assert.deepEqual(toolLocations(read), [{ path: "/p/src/a.rs" }]);
+  assert.deepEqual(toolLocations({ name: "read_file", parameters: { Path: "/Users/me/.gemini/antigravity-cli/mcp/forge/run_tests.json" } }), [], "its own lookups aren't the project's files");
   assert.equal(toolKind("browser_click_element"), "other");
   assert.equal(toolTitle("browser_click_element", undefined, "/p"), "Browser click element");
+});
+
+test("agy's checklist becomes the plan", () => {
+  const steps = { name: "update_steps", parameters: { steps: [{ title: "Read a.txt", status: "done" }, { title: "Count", status: "in_progress" }, { title: "Report", status: "pending" }, { title: " " }] } };
+  assert.deepEqual(planEntries("update_steps", steps), [
+    { content: "Read a.txt", priority: "medium", status: "completed" },
+    { content: "Count", priority: "medium", status: "in_progress" },
+    { content: "Report", priority: "medium", status: "pending" },
+  ]);
+  assert.equal(planEntries("read_file", steps), undefined);
+  assert.equal(planEntries("update_steps", { name: "update_steps", parameters: {} }), undefined, "not a checklist: shown as the tool call it is");
 });
 
 test("which tools ask the client, by mode", () => {
@@ -56,6 +76,11 @@ test("which tools ask the client, by mode", () => {
   assert.ok(asks("default", "call_mcp_tool", {}, roots));
   assert.ok(!asks("default", "view_file", { AbsolutePath: "/etc/hosts" }, roots), "reads don't ask");
   assert.ok(!asks("default", "ask_question", {}, roots));
+  assert.ok(!asks("default", "read_file", { Path: "/etc/hosts" }, roots));
+  assert.ok(!asks("default", "update_steps", { steps: [] }, roots), "its checklist is its own");
+  assert.ok(asks("default", "edit_file", { Path: "/p/a.rs" }, roots));
+  assert.ok(!asks("acceptEdits", "write_file", { Path: "/p/a.rs" }, roots));
+  assert.ok(asks("acceptEdits", "write_file", { Path: "/etc/hosts" }, roots));
   assert.ok(!asks("acceptEdits", "write_to_file", inProject, roots), "edits in the project go ahead");
   assert.ok(asks("acceptEdits", "write_to_file", outside, roots), "edits elsewhere ask");
   assert.ok(asks("acceptEdits", "run_command", run, roots));
@@ -76,6 +101,11 @@ test("an edit's diff is shown before it is made", async () => {
   const multi = await proposedDiff("multi_replace_file_content", { TargetFile: file, ReplacementChunks: [{ TargetContent: "one", ReplacementContent: "1" }, { TargetContent: "two", ReplacementContent: "2", AllowMultiple: true }] });
   assert.equal((multi[0] as { newText: string }).newText, "1\n2\n2\n");
   assert.deepEqual(await proposedDiff("replace_file_content", { TargetFile: file, TargetContent: "missing", ReplacementContent: "x" }), [], "no guess when the target isn't there");
+  // agy 1.5's tools.
+  assert.deepEqual(await proposedDiff("write_file", { Path: file, Content: "new\n", Overwrite: true }), [{ type: "diff", path: file, oldText: "one\ntwo\ntwo\n", newText: "new\n" }]);
+  const edited = await proposedDiff("edit_file", { Path: file, Target: "two", Replacement: "2" });
+  assert.equal((edited[0] as { newText: string }).newText, "one\n2\ntwo\n");
+  assert.deepEqual(await proposedDiff("edit_file", { Path: file, Target: "missing", Replacement: "x" }), []);
 });
 
 test("MCP servers become agy mcp add arguments", () => {
@@ -245,6 +275,31 @@ test("a session asks the client before edits and commands, by its mode", async (
     assert.equal(readFileSync(signals, "utf8"), "SIGINT\n");
   } finally {
     close();
+  }
+});
+
+test("agy's checklist is the session's plan, and its file tools are reads and edits", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "agy-acp-"));
+  const file = join(realpathSync(cwd), "a.txt");
+  writeFileSync(file, "todo\n");
+  const { connection, updates, asked, close } = connect({}, () => "allow");
+  try {
+    await connection.initialize({ protocolVersion: acp.PROTOCOL_VERSION, clientCapabilities: {} });
+    const { sessionId } = await connection.newSession({ cwd, mcpServers: [] });
+    await connection.prompt({ sessionId, prompt: [{ type: "text", text: "steps a.txt todo" }] });
+    const plans = updates.filter((u) => u.update.sessionUpdate === "plan").map((u) => (u.update as acp.Plan).entries.map((e) => e.status));
+    assert.deepEqual(plans, [["in_progress", "pending"], ["completed", "in_progress"], ["completed", "completed"]], "each checklist, once");
+    const calls = updates.filter((u) => u.update.sessionUpdate === "tool_call").map((u) => u.update as acp.ToolCall & { sessionUpdate: string });
+    assert.deepEqual(calls.map((c) => [c.kind, c.title]), [["read", "Read a.txt"], ["edit", "Edit a.txt"]], "the checklist isn't a tool call");
+    assert.deepEqual(calls.map((c) => c.locations?.[0]?.path), [file, file]);
+    assert.deepEqual(asked.map((a) => a.toolCall.title), ["Edit a.txt"], "only the edit asks");
+    assert.deepEqual(asked[0].toolCall.content?.[0], { type: "diff", path: file, oldText: "todo\n", newText: "done\n" });
+    const done = toolUpdates(updates).find((u) => u.toolCallId === calls[1].toolCallId)!;
+    assert.deepEqual(done.content?.[0], { type: "diff", path: file, oldText: "todo\n", newText: "done\n" });
+    assert.equal(readFileSync(file, "utf8"), "done\n");
+  } finally {
+    close();
+    rmSync(cwd, { recursive: true, force: true });
   }
 });
 

@@ -2,6 +2,8 @@
 // A stand-in for agy's stream-json print mode, as agy 1.3 behaves (see src/agy.ts).
 //   "edit <file> <text>"  reads the file, then writes it with write_to_file, then answers
 //   "run <cmd>"           runs a command with run_command, then answers
+//   "steps <file> <text>" as agy 1.5 works: keeps a checklist (update_steps), reads the
+//                         file (read_file) and changes <text> in it to "done" (edit_file)
 //   "slow"                streams for a long time (to cancel)
 //   "weird"               sends a malformed step, then answers
 //   anything else         answers "echo: <text>"
@@ -154,7 +156,7 @@ async function hookDenial(i, info) {
 function permissionDenial(name) {
   if (skip) return undefined;
   if (name === "run_command") return { message: "user denied permission to run command", action: "command", display_name: "RunCommand" };
-  if (name === "write_to_file" && mode !== "accept-edits") return { message: "user denied permission for write_file", action: "write_file", display_name: "WriteToFile" };
+  if ((name === "write_to_file" || name === "write_file" || name === "edit_file") && mode !== "accept-edits") return { message: "user denied permission for write_file", action: "write_file", display_name: "WriteToFile" };
   return undefined;
 }
 
@@ -201,6 +203,16 @@ async function turn(line) {
     const content = words.slice(2).join(" ") + "\n";
     const ran = await tool({ name: "write_to_file", parameters: { TargetFile: file, CodeContent: content } }, () => writeFileSync(file, content));
     if (ran !== "denied") answer(text);
+  } else if (words[0] === "steps") {
+    const file = resolve(process.cwd(), words[1]);
+    const steps = (first, second) => ({ name: "update_steps", parameters: { steps: [{ title: "Read the file", status: first }, { title: "Edit it", status: second }] } });
+    await tool(steps("in_progress", "pending"), () => "OK");
+    await tool({ name: "read_file", parameters: { Path: file } }, () => "1 lines");
+    await tool(steps("done", "in_progress"), () => "OK");
+    const ran = await tool({ name: "edit_file", parameters: { Path: file, Target: words[2], Replacement: "done" } }, () => writeFileSync(file, readFileSync(file, "utf8").replace(words[2], "done")));
+    if (ran === "denied") return;
+    await tool(steps("done", "done"), () => "OK");
+    answer(text);
   } else if (words[0] === "run") {
     const ran = await tool({ name: "run_command", parameters: { CommandLine: words.slice(1).join(" "), Cwd: process.cwd() } }, () => `ran: ${words.slice(1).join(" ")}`);
     if (ran !== "denied") answer(text);

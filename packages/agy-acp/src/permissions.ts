@@ -29,6 +29,8 @@ export interface HookAnswer {
 
 /** Tools that change nothing outside agy (or only look): never asked about. */
 const QUIET = new Set([
+  // agy's own checklist (shown as the session's plan).
+  "update_steps",
   "ask_custom_permission",
   "ask_permission",
   "ask_question",
@@ -101,11 +103,15 @@ function replace(text: string, target: unknown, replacement: unknown, all: unkno
 
 /** The diff an edit will make, from its arguments (none when they can't be read). */
 export async function proposedDiff(name: string, args: Record<string, unknown>): Promise<acp.ToolCallContent[]> {
-  const path = args.TargetFile;
+  const path = args.TargetFile ?? args.Path;
   if (typeof path !== "string" || !isAbsolute(path)) return [];
   const oldText = await readText(path);
   let newText: string | undefined;
-  if (name === "write_to_file") {
+  if (name === "write_file") {
+    newText = typeof args.Content === "string" ? args.Content : undefined;
+  } else if (name === "edit_file" && oldText !== null) {
+    newText = replace(oldText, args.Target, args.Replacement, args.AllowMultiple ?? args.ReplaceAll);
+  } else if (name === "write_to_file") {
     newText = typeof args.CodeContent === "string" ? args.CodeContent : undefined;
   } else if (name === "replace_file_content" && oldText !== null) {
     newText = replace(oldText, args.TargetContent, args.ReplacementContent, args.AllowMultiple);
