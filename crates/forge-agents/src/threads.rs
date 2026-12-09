@@ -5,6 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+mod context_panel;
 mod search;
 mod turns;
 
@@ -320,6 +321,17 @@ pub struct ThreadView {
     follow_review: Option<(usize, crate::diff::DiffView)>,
     follow_paused: bool,
     follow_hidden: bool,
+    /// The context panel (plan and files) is open; it shows once it has something.
+    context_open: bool,
+    /// Opened by hand, so it shows even with nothing in it yet.
+    context_asked: bool,
+    /// Adding an MCP server from the context panel.
+    mcp_form: Option<context_panel::McpForm>,
+    /// The instructions, memory, skills and prompts the panel lists, as last read.
+    guidance: crate::guidance::Guidance,
+    /// The thread's status when they were read: read again when the agent starts or ends a turn.
+    guidance_at: Option<Status>,
+    _guidance_task: Option<Task<()>>,
     /// The title being edited in the header (Enter renames the thread, Escape leaves it).
     renaming: Option<Entity<Editor>>,
     /// The changed-files list under the conversation is open (it is, until folded).
@@ -444,6 +456,12 @@ impl ThreadView {
             // As the user left it last: closing the follow pane turns following off for
             // the threads after, "Follow agent" back on.
             follow_hidden: !follow_by_default(cx),
+            context_open: context_panel::context_by_default(cx),
+            context_asked: false,
+            mcp_form: None,
+            guidance: Default::default(),
+            guidance_at: None,
+            _guidance_task: None,
             renaming: None,
             changes_open: true,
             review: None,
@@ -461,6 +479,14 @@ impl ThreadView {
             ThreadEvent::Updated => {
                 // Also when no entry came: the agent stopped or started working.
                 this.sync_list(cx);
+                // Notes, memory and prompts change while the agent works: read when it stops.
+                let status = thread.read(cx).status();
+                if this.guidance_at != Some(status) {
+                    this.guidance_at = Some(status);
+                    if status != Status::Busy {
+                        this.refresh_guidance(cx);
+                    }
+                }
                 let count = thread.read(cx).entries.len();
                 if count != this.seen_entries {
                     this.seen_entries = count;
@@ -685,6 +711,7 @@ impl ThreadView {
         let count = changes.len();
         // The last finished turn that changed files not undone yet.
         let last_turn = self.thread.read(cx).checkpoints.iter().rev().find(|c| c.duration.is_some() && c.turn_files.keys().any(|p| !c.undone.contains(p))).map(|c| c.entry);
+        let in_panel = self.context_visible(cx);
         let header = h_flex()
             .id("changes-header")
             .flex_wrap()
@@ -692,7 +719,8 @@ impl ThreadView {
             .px_3()
             .py_1()
             .cursor_pointer()
-            .child(Icon::new(if self.changes_open { IconName::ChevronDown } else { IconName::ChevronRight }).size(IconSize::XSmall).color(Color::Muted))
+            // (Nothing to fold while the context panel lists the files.)
+            .when(!in_panel, |el| el.child(Icon::new(if self.changes_open { IconName::ChevronDown } else { IconName::ChevronRight }).size(IconSize::XSmall).color(Color::Muted)))
             .child(Icon::new(IconName::FileDiff).size(IconSize::Small).color(Color::Accent))
             .child(Label::new(format!("{count} file{} changed", if count == 1 { "" } else { "s" })).size(LabelSize::Small).weight(FontWeight::SEMIBOLD))
             .child(Label::new(format!("+{added}")).size(LabelSize::XSmall).color(Color::Created))
@@ -738,8 +766,11 @@ impl ThreadView {
                 this.changes_open = !this.changes_open;
                 cx.notify();
             }));
+        // The context panel lists the files while it shows: here, the summary and what to
+        // do with all of them.
+        let listed = self.changes_open && !self.context_visible(cx);
         let mut list = v_flex().id("changes-list").max_h(px(220.)).overflow_y_scroll().py_0p5();
-        if self.changes_open {
+        if listed {
             for (ix, (path, is_new, (a, r))) in changes.iter().enumerate() {
                 let shown = path.strip_prefix(&root).unwrap_or(path);
                 let name = shown.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -787,7 +818,7 @@ impl ThreadView {
                 .border_color(colors.border)
                 .bg(colors.surface_background)
                 .child(header)
-                .when(self.changes_open, |el| el.child(div().border_t_1().border_color(colors.border_variant).child(list))),
+                .when(listed, |el| el.child(div().border_t_1().border_color(colors.border_variant).child(list))),
         ))
     }
 
@@ -1219,10 +1250,12 @@ impl ThreadView {
                 h_flex()
                     .gap_1()
                     // Once the agent is somewhere (it opens nothing until followed).
-                    .when(self.follow_hidden && (self.follow.is_some() || self.thread.read(cx).location().is_some()), |el| {
+                    // (From the context panel while it shows.)
+                    .when(self.follow_hidden && !self.context_visible(cx) && (self.follow.is_some() || self.thread.read(cx).location().is_some()), |el| {
                         el.child(Button::new("follow-open", "Follow agent").style(ButtonStyle::Subtle).size(ButtonSize::Compact).on_click(cx.listener(|this, _, window, cx| this.jump_to_agent(window, cx))))
                     })
                     .child(agent)
+                    .children(self.render_context_toggle(cx))
                     .when(status == Status::Busy, |el| {
                         el.child(Button::new("thread-stop", "Stop").size(ButtonSize::Compact).start_icon(Icon::new(IconName::Stop).size(IconSize::XSmall)).on_click(cx.listener(|this, _, window, cx| this.cancel(&Cancel, window, cx))))
                     }),
@@ -1330,6 +1363,39 @@ impl ThreadView {
                         .on_click(cx.listener(|this, _, window, cx| this.cancel(&Cancel, window, cx))),
                 ),
         ))
+    }
+
+    /// Above the input of a conversation opened from history (or whose agent stopped): a
+    /// button to start the agent on its session again.
+    fn render_resume(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let thread = self.thread.read(cx);
+        if !thread.can_resume() {
+            return None;
+        }
+        let agent = thread.agent_label();
+        Some(
+            h_flex()
+                .gap_2()
+                .px_3()
+                .py_1p5()
+                .border_t_1()
+                .border_color(cx.theme().colors().border_variant)
+                .bg(cx.theme().colors().panel_background)
+                .child(Icon::new(IconName::HistoryRerun).size(IconSize::Small).color(Color::Muted))
+                .child(div().flex_1().min_w_0().child(Label::new(format!("Not connected · {agent} can pick this conversation up where it left off")).size(LabelSize::Small).color(Color::Muted).truncate()))
+                .child(
+                    Button::new("thread-resume", "Resume session")
+                        .style(ButtonStyle::Filled)
+                        .size(ButtonSize::Compact)
+                        .start_icon(Icon::new(IconName::PlayOutlined).size(IconSize::XSmall))
+                        .tooltip(Tooltip::text("Start the agent again on this conversation's session"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.thread.update(cx, |t, cx| t.resume_session(window, cx));
+                            window.focus(&this.input.focus_handle(cx), cx);
+                        })),
+                )
+                .into_any_element(),
+        )
     }
 
     fn render_composer(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1805,8 +1871,10 @@ impl Render for ThreadView {
         let header = self.render_header(cx);
         let worktree = self.render_worktree(window, cx);
         let changes = self.render_changes(window, cx);
+        let resume = self.render_resume(cx);
         let composer = self.render_composer(cx);
         let follow = self.render_follow(cx);
+        let context = self.render_context(cx);
 
         let working = self.render_working(cx);
         let document = self.render_document(window, cx);
@@ -1818,8 +1886,9 @@ impl Render for ThreadView {
             .on_action(cx.listener(Self::cancel))
             .size_full()
             .bg(colors.editor_background)
-            .child(v_flex().flex_1().min_w_0().h_full().child(header).children(worktree).child(document).children(working).children(changes).child(composer))
+            .child(v_flex().flex_1().min_w_0().h_full().child(header).children(worktree).child(document).children(working).children(changes).children(resume).child(composer))
             .children(follow)
+            .children(context)
     }
 }
 
@@ -2133,6 +2202,106 @@ mod tests {
         assert!(text.contains("new"), "the pane shows the written file: {text:?}");
         let (added, deleted) = changed_rows(&editor, &view, cx).await;
         assert!(added > 0 && deleted > 0, "the pane shows the agent's change: {added} added, {deleted} deleted");
+    }
+
+    /// The context panel: the files the agent read and changed in the session (they stay
+    /// once the changes are kept, and go when undone) and its plan as it stands.
+    #[gpui::test]
+    async fn the_context_panel_lists_files_and_the_plan(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let tmp = tempfile::tempdir().unwrap();
+        cx.update(workspace::AppState::test);
+        cx.update(|cx| {
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            gpui_tokio::init(cx);
+            editor::init(cx);
+            init(cx);
+            crate::thread_picker::init(cx);
+            crate::agent_review::init(cx);
+        });
+        let fs = fs::FakeFs::new(cx.executor());
+        fs.insert_tree("/root", json!({ "a.txt": "old\nsame\n" })).await;
+        cx.update(|cx| <dyn fs::Fs>::set_global(fs.clone(), cx));
+        let project = Project::test(fs.clone(), ["/root".as_ref()], cx).await;
+        let window = cx.add_window(|window, cx| workspace::MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = window.read_with(cx, |mw, _| mw.workspace().clone()).unwrap();
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        let agent = AgentSpec {
+            id: "mock".into(),
+            command: "python3".into(),
+            args: vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/mock-acp-agent.py").to_string_lossy().into_owned()],
+            env: vec![],
+            cwd: Some(tmp.path().to_path_buf()),
+        };
+        let config = crate::config::AgentsConfig { agent_ignore_files: crate::config::default_agent_ignore_files(), instructions_files: crate::config::default_instructions_files(), agents: vec![agent], review_writes: false, verify_changes: false, mcp_servers: vec![], tool_timeout_seconds: None,default_agent: None, permissions: Default::default() };
+        let thread = workspace.update_in(cx, |ws, window, cx| {
+            let thread = cx.new(|cx| Thread::with_config(ws, Some(config), tmp.path().join("history"), window, cx));
+            add_thread(ws, thread.clone(), window, cx);
+            thread
+        });
+        let view = workspace.read_with(cx, |ws, cx| ws.items_of_type::<ThreadView>(cx).next()).unwrap();
+        draw(&view, cx);
+        assert!(!view.read_with(cx, |v, cx| v.context_visible(cx)), "nothing to show yet");
+        for message in ["read a.txt 0", "edit a.txt new", "edit b.txt made", "plan"] {
+            let before = thread.read_with(cx, |t, _| t.entries.len());
+            thread.update_in(cx, |t, window, cx| t.ask(message.into(), window, cx));
+            wait_for(cx, &thread, message, |t| t.status() == Status::Ready && t.entries.len() > before).await;
+            cx.run_until_parked();
+        }
+        wait_for(cx, &thread, "the changes", |t| t.changes.len() == 2).await;
+        let files = |cx: &mut VisualTestContext| thread.read_with(cx, |t, _| t.files().iter().map(|f| (f.path.file_name().unwrap().to_string_lossy().into_owned(), f.read, f.written, f.created)).collect::<Vec<_>>());
+        assert_eq!(files(cx), vec![("a.txt".to_string(), true, true, false), ("b.txt".to_string(), false, true, true)]);
+        assert_eq!(thread.read_with(cx, |t, _| t.current_plan().map(<[_]>::to_vec)), Some(vec![("main step".to_string(), "pending".to_string())]));
+        draw(&view, cx);
+        assert!(view.read_with(cx, |v, cx| v.context_visible(cx)));
+        assert!(view.update(cx, |v, cx| v.render_context(cx).is_some() && v.render_context_toggle(cx).is_some()));
+
+        // Kept: no longer waiting for review, still a file of the session.
+        thread.update(cx, |t, cx| t.keep_changes(Some(std::path::Path::new("/root/a.txt")), cx));
+        // Undone: as if the agent hadn't made it.
+        thread.update(cx, |t, cx| t.undo_changes(Some("/root/b.txt".into()), cx));
+        wait_for(cx, &thread, "the undo", |t| t.changes.is_empty()).await;
+        assert_eq!(files(cx), vec![("a.txt".to_string(), true, true, false)]);
+        draw(&view, cx);
+
+        // Saved with the conversation.
+        thread.update(cx, |t, cx| t.persist(cx));
+        // (Each turn saved it too, with the files as they stood then.)
+        loop {
+            let saved = thread.read_with(cx, |t, _| t.history().into_iter().next()).and_then(|s| crate::history::load(&s.file).ok());
+            if saved.is_some_and(|s| s.files.len() == 1 && s.files[0].read && s.files[0].written) {
+                break;
+            }
+            cx.executor().timer(std::time::Duration::from_millis(20)).await;
+        }
+
+        // What guides the agent was read when it stopped; every kind of row paints.
+        loop {
+            if view.read_with(cx, |v, _| v.guidance.instructions.iter().any(|i| i.label == "Your AGENTS.md")) {
+                break;
+            }
+            cx.executor().timer(std::time::Duration::from_millis(20)).await;
+        }
+        let doc = |name: &str| crate::library::Doc { name: name.into(), description: "What it does".into(), body: String::new(), path: format!("/root/.forge/{name}.md").into() };
+        let file = |label: &str, exists: bool, source, notes| crate::guidance::InstructionFile { label: label.into(), path: format!("/root/{label}").into(), exists, source, sent_as: Some(label.into()), notes };
+        view.update(cx, |v, _| {
+            use crate::guidance::Source;
+            v.set_guidance(crate::guidance::Guidance {
+                instructions: vec![file("Your AGENTS.md", false, Source::Yours, 0), file("AGENTS.md", true, Source::Project, 2), file("CLAUDE.md", true, Source::Agent, 0), file("Its memory", true, Source::Memory, 0)],
+                skills: vec![doc("release")],
+                prompts: vec![doc("review")],
+            })
+        });
+        draw(&view, cx);
+        view.update_in(cx, |v, window, cx| v.insert_prompt("review", window, cx));
+        assert_eq!(view.read_with(cx, |v, cx| v.input.read(cx).text(cx)), "/review ");
+
+        // Closed: it stays closed (the next threads' too), and the header opens it again.
+        view.update(cx, |v, cx| v.toggle_context(cx));
+        assert!(!view.read_with(cx, |v, cx| v.context_visible(cx)));
+        assert!(view.update(cx, |v, cx| v.render_context(cx).is_none() && v.render_context_toggle(cx).is_some()));
+        view.update(cx, |v, cx| v.toggle_context(cx));
+        assert!(view.read_with(cx, |v, cx| v.context_visible(cx)));
     }
 
     /// Claude Code's adapter writes files itself and only reports the edit (a tool call
@@ -3410,6 +3579,121 @@ mod tests {
         assert_eq!(opened.read_with(cx, |t, _| t.session_id().map(str::to_string)), Some(fork_id));
     }
 
+    /// A saved conversation opened again, or one whose agent stopped: the thread offers to
+    /// resume its session, and resuming keeps the conversation and goes on in it.
+    #[gpui::test]
+    async fn resumes_saved_and_stopped_sessions(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let tmp = tempfile::tempdir().unwrap();
+        let (thread, view, mut cx) = connected_mock_thread(tmp.path(), crate::permissions::PermissionMode::Ask, cx).await;
+        let cx = &mut cx;
+        ask_and_wait(cx, &thread, "one").await;
+        let session = thread.read_with(cx, |t, _| t.session_id().unwrap().to_string());
+        assert!(!thread.read_with(cx, |t, _| t.can_resume()), "connected: nothing to resume");
+
+        // The agent stops: the thread keeps its session to go on with.
+        thread.update(cx, |t, cx| t.kill_agent(cx));
+        wait_for(cx, &thread, "the agent to stop", |t| t.status() == Status::Disconnected).await;
+        assert!(thread.read_with(cx, |t, _| t.can_resume()));
+        draw(&view, cx);
+        assert!(view.update(cx, |v, cx| v.render_resume(cx).is_some()), "the resume bar shows");
+        thread.update_in(cx, |t, window, cx| t.resume_session(window, cx));
+        wait_for(cx, &thread, "the session to resume", |t| t.status() == Status::Ready).await;
+        assert_eq!(thread.read_with(cx, |t, _| t.session_id().map(str::to_string)), Some(session.clone()));
+        assert!(answered(&thread, cx, "Echo: one"), "the conversation is still there");
+        ask_and_wait(cx, &thread, "two").await;
+
+        // Saved and opened again (as from the history).
+        thread.update(cx, |t, cx| t.persist(cx));
+        let summary = loop {
+            if let Some(s) = thread.read_with(cx, |t, _| t.history().into_iter().find(|s| s.session_id == session)) {
+                break s;
+            }
+            cx.run_until_parked();
+        };
+        thread.update(cx, |t, cx| t.open_session(&summary, cx));
+        assert!(thread.read_with(cx, |t, _| t.can_resume()), "an opened conversation can be resumed");
+        draw(&view, cx);
+        thread.update_in(cx, |t, window, cx| t.resume_session(window, cx));
+        wait_for(cx, &thread, "the saved session to resume", |t| t.status() == Status::Ready).await;
+        assert!(thread.read_with(cx, |t, _| t.entries.iter().any(|e| matches!(e, Entry::System(text, _) if text.starts_with("Resumed the session")))));
+        assert_eq!(thread.read_with(cx, |t, _| t.session_id().map(str::to_string)), Some(session));
+        assert!(!thread.read_with(cx, |t, _| t.can_resume()));
+        ask_and_wait(cx, &thread, "three").await;
+        assert!(answered(&thread, cx, "Echo: three"));
+    }
+
+    /// The context panel's MCP servers: where each stands, turning one off for the thread
+    /// and adding one, which the agent takes when it starts again on the same session.
+    #[gpui::test]
+    async fn manages_the_threads_mcp_servers(cx: &mut TestAppContext) {
+        use crate::thread::McpState;
+        cx.executor().allow_parking();
+        let tmp = tempfile::tempdir().unwrap();
+        let mut agent = mock_auth_agent(&tmp.path().join("unused"));
+        agent.env.retain(|(key, _)| key != "MOCK_REQUIRE_AUTH");
+        agent.cwd = Some(tmp.path().to_path_buf());
+        let server = |name: &str| crate::thread::server_from_input(name, "true --stdio").unwrap();
+        let config = crate::config::AgentsConfig { agent_ignore_files: crate::config::default_agent_ignore_files(), instructions_files: crate::config::default_instructions_files(), agents: vec![agent], review_writes: false, verify_changes: false, mcp_servers: vec![server("docs")], tool_timeout_seconds: None, default_agent: None, permissions: Default::default() };
+        let (thread, view, mut cx) = thread_tab(config, tmp.path().join("history"), cx).await;
+        let cx = &mut cx;
+        let states = |cx: &mut VisualTestContext| thread.read_with(cx, |t, _| t.mcp_overview().into_iter().filter(|s| !s.builtin).map(|s| (s.name, s.state)).collect::<Vec<_>>());
+        assert_eq!(states(cx), vec![("docs".to_string(), McpState::Waiting)]);
+        assert!(view.read_with(cx, |v, cx| v.context_visible(cx)), "a thread with servers shows them");
+        thread.update_in(cx, |t, window, cx| t.connect(window, cx));
+        wait_for(cx, &thread, "the connection", |t| t.status() == Status::Ready).await;
+        assert_eq!(states(cx), vec![("docs".to_string(), McpState::Given)]);
+        assert!(!thread.read_with(cx, |t, _| t.mcp_stale()));
+        // A call to one of its tools, counted once, even when the agent says which only
+        // in an update (OpenCode's code mode).
+        let calls = |cx: &mut VisualTestContext| thread.read_with(cx, |t, _| t.mcp_overview().into_iter().find(|s| s.name == "docs").unwrap().calls);
+        thread.update_in(cx, |t, window, cx| {
+            t.apply_update(json!({ "sessionUpdate": "tool_call", "toolCallId": "c1", "title": "execute", "kind": "other", "rawInput": {} }), window, cx);
+            for _ in 0..2 {
+                t.apply_update(json!({ "sessionUpdate": "tool_call_update", "toolCallId": "c1", "title": "execute", "rawInput": { "code": "return await tools.docs.search({});" } }), window, cx);
+            }
+            t.apply_update(json!({ "sessionUpdate": "tool_call", "toolCallId": "c2", "title": "docs-lookup", "kind": "other" }), window, cx);
+        });
+        assert_eq!(calls(cx), 2);
+        let titles: Vec<String> = thread.read_with(cx, |t, _| t.entries.iter().filter_map(|e| if let Entry::Tool { title, .. } = e { Some(title.clone()) } else { None }).collect());
+        assert_eq!(titles, ["search (docs)", "lookup (docs)"]);
+        ask_and_wait(cx, &thread, "one").await;
+        let session = thread.read_with(cx, |t, _| t.session_id().unwrap().to_string());
+        draw(&view, cx);
+
+        // Off for this thread, and one more added from the panel (to agents.json).
+        thread.update(cx, |t, cx| t.set_mcp_enabled("docs", false, cx));
+        view.update_in(cx, |v, window, cx| {
+            v.fill_mcp_form("", "uvx mcp-server-git --quiet", window, cx);
+            v.finish_mcp_form(true, cx);
+        });
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |v, _| v.mcp_form.is_none()), "added");
+        assert_eq!(states(cx), vec![("docs".to_string(), McpState::Off), ("mcp-server-git".to_string(), McpState::Pending)]);
+        assert!(thread.read_with(cx, |t, _| t.mcp_stale()));
+        draw(&view, cx);
+
+        // The agent starts again on the same session with them.
+        thread.update_in(cx, |t, window, cx| t.restart_agent(window, cx));
+        wait_for(cx, &thread, "the restart", |t| t.status() == Status::Ready).await;
+        assert_eq!(states(cx), vec![("docs".to_string(), McpState::Off), ("mcp-server-git".to_string(), McpState::Given)]);
+        assert!(!thread.read_with(cx, |t, _| t.mcp_stale()));
+        assert_eq!(thread.read_with(cx, |t, _| t.session_id().map(str::to_string)), Some(session));
+        assert!(answered(&thread, cx, "Echo: one"), "the conversation is kept");
+        cx.run_until_parked();
+        assert_eq!(thread.read_with(cx, |t, _| t.status()), Status::Ready, "the old process's exit didn't end the thread");
+        ask_and_wait(cx, &thread, "two").await;
+        assert!(answered(&thread, cx, "Echo: two"));
+
+        // A bad entry says so in the form.
+        view.update_in(cx, |v, window, cx| {
+            v.fill_mcp_form("x", "run 'this", window, cx);
+            v.finish_mcp_form(true, cx);
+        });
+        assert!(view.read_with(cx, |v, _| v.mcp_form.is_some()));
+        draw(&view, cx);
+    }
+
     /// A page the agent asks the user to open (an MCP server's sign-in): opened in the
     /// browser when the user says so, and done when the agent says it is.
     #[gpui::test]
@@ -3420,7 +3704,7 @@ mod tests {
         agent.env.retain(|(key, _)| key != "MOCK_REQUIRE_AUTH");
         agent.cwd = Some(tmp.path().to_path_buf());
         // Even when every tool call is allowed, the user decides.
-        let config = crate::config::AgentsConfig { agent_ignore_files: crate::config::default_agent_ignore_files(), instructions_files: crate::config::default_instructions_files(), agents: vec![agent], review_writes: false, verify_changes: false, mcp_servers: vec![], tool_timeout_seconds: None,default_agent: None, permissions: crate::permissions::Permissions { mode: crate::permissions::PermissionMode::SuperUser, ..Default::default() } };
+        let config = crate::config::AgentsConfig { agent_ignore_files: crate::config::default_agent_ignore_files(), instructions_files: crate::config::default_instructions_files(), agents: vec![agent], review_writes: false, verify_changes: false, mcp_servers: vec![crate::thread::server_from_input("mock", "true").unwrap(), crate::thread::server_from_input("mock-two", "true").unwrap()], tool_timeout_seconds: None,default_agent: None, permissions: crate::permissions::Permissions { mode: crate::permissions::PermissionMode::SuperUser, ..Default::default() } };
         let (thread, view, mut cx) = thread_tab(config, tmp.path().join("history"), cx).await;
         let cx = &mut cx;
         thread.update_in(cx, |t, window, cx| t.ask("sign in https://auth.example/oauth?state=1".into(), window, cx));
@@ -3433,6 +3717,10 @@ mod tests {
         }).unwrap();
         assert_eq!(title, "Authenticate with MCP server mock (auth.example)");
         assert_eq!(options, ["Open in the browser", "Not now"]);
+        // The server it is for says so in the context panel (not one whose name starts the same).
+        let state = |cx: &mut VisualTestContext, name: &str| thread.read_with(cx, |t, _| t.mcp_overview().into_iter().find(|s| s.name == name).unwrap().state);
+        assert_eq!(state(cx, "mock"), crate::thread::McpState::SignIn);
+        assert_eq!(state(cx, "mock-two"), crate::thread::McpState::Given);
         draw(&view, cx);
         thread.update(cx, |t, cx| t.answer_permission(request, Some((acp_client::ELICITATION_ACCEPT.into(), "Open in the browser".into())), cx));
         assert_eq!(cx.opened_url().as_deref(), Some("https://auth.example/oauth?state=1"));
@@ -3446,6 +3734,16 @@ mod tests {
         });
         assert_eq!(resolved.as_deref(), Some("Done"));
         assert!(answered);
+        assert_eq!(state(cx, "mock"), crate::thread::McpState::Given, "signed in");
+
+        // Turned down: the agent has the server, without access.
+        thread.update_in(cx, |t, window, cx| t.ask("sign in https://auth.example/oauth?state=2".into(), window, cx));
+        wait_for(cx, &thread, "the second page", |t| t.entries.iter().any(|e| matches!(e, Entry::Permission { resolved: None, .. }))).await;
+        let request = thread.read_with(cx, |t, _| t.entries.iter().find_map(|e| if let Entry::Permission { request_id, resolved: None, .. } = e { Some(request_id.clone()) } else { None })).unwrap();
+        thread.update(cx, |t, cx| t.answer_permission(request, Some(("decline".into(), "Not now".into())), cx));
+        assert_eq!(state(cx, "mock"), crate::thread::McpState::NotSignedIn);
+        wait_for(cx, &thread, "the agent to finish again", |t| t.status() == Status::Ready).await;
+        draw(&view, cx);
     }
 
     /// A permission request whose turn is cancelled closes too: the agent stopped waiting.
@@ -3828,6 +4126,10 @@ mod tests {
         thread.update_in(cx, |t, window, cx| t.handle_tool_request(request, window, cx));
         let card = thread.read_with(cx, |t, _| t.entries.iter().rposition(|e| matches!(e, Entry::Command { .. })).expect("a card"));
         assert!(thread.read_with(cx, |t, _| matches!(&t.entries[card], Entry::Command { state: crate::forge_tools::EditState::Waiting, terminal: None, .. })), "it asks first");
+        let listed = |cx: &mut VisualTestContext| thread.read_with(cx, |t, _| context_panel::ran_commands(t).into_iter().map(|c| (c.entry, c.text, c.state)).collect::<Vec<_>>());
+        assert_eq!(listed(cx), vec![(card, "echo first; sleep 0.3; echo second".to_string(), context_panel::RunState::Waiting)], "the context panel lists it");
+        // Called through Forge's server: counted as its use.
+        assert_eq!(thread.read_with(cx, |t, _| t.mcp_overview().into_iter().find(|s| s.builtin).map(|s| s.calls)), Some(1));
 
         thread.update_in(cx, |t, window, cx| t.answer_command(card, true, window, cx));
         wait_for(cx, &thread, "the terminal", |t| matches!(&t.entries[card], Entry::Command { terminal: Some(_), .. })).await;
@@ -3835,6 +4137,9 @@ mod tests {
         wait_for(cx, &thread, "the command to end", |t| matches!(&t.entries[card], Entry::Command { exit: Some(_), .. })).await;
         let text = answer.await.unwrap().unwrap();
         assert!(text.starts_with("Exit code 0.") && text.contains("first") && text.contains("second"), "{text}");
+        assert_eq!(listed(cx)[0].2, context_panel::RunState::Done);
+        draw(&view, cx);
+        view.update(cx, |v, cx| v.reveal_entry(card, cx));
     }
 
     /// Forge's read-only tools: `search` with Forge's project search (unsaved edits
@@ -3876,6 +4181,7 @@ mod tests {
 
         let end = call("read_file", json!({ "path": "notes.txt", "tail": 2 }), cx).await.unwrap().unwrap();
         assert_eq!(end, "notes.txt: lines 2-3 of 3\n2  two\n3  three");
+        assert_eq!(thread.read_with(cx, |t, _| t.files().iter().map(|f| (f.path.clone(), f.read)).collect::<Vec<_>>()), vec![("/root/notes.txt".into(), true)], "a file of the session");
 
         let answer = call("run_command", json!({ "command": "echo first; echo second", "tail": 1 }), cx);
         let card = thread.read_with(cx, |t, _| t.entries.iter().rposition(|e| matches!(e, Entry::Command { .. })).expect("a card"));

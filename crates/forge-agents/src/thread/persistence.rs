@@ -33,6 +33,8 @@ impl Thread {
             started_at: self.started_at,
             updated_at: history::now(),
             entries,
+            files: self.files.clone(),
+            mcp_off: self.mcp_off.iter().cloned().collect(),
         }
     }
 
@@ -78,7 +80,7 @@ impl Thread {
         match history::load(&summary.file) {
             Ok(record) => {
                 self.open_record(record, cx);
-                self.system(format!("Saved conversation from {}. Connect to continue it.", history::relative_time(summary.updated_at, history::now())), Color::Muted);
+                self.system(format!("Saved conversation from {}. Resume it to carry on, or just send a message.", history::relative_time(summary.updated_at, history::now())), Color::Muted);
             }
             Err(e) => self.system(format!("{e:#}"), Color::Error),
         }
@@ -112,6 +114,8 @@ impl Thread {
             RecordEntry::User { cursor: Some(cursor), .. } => Some((ix, cursor.clone())),
             _ => None,
         }).collect();
+        self.files = record.files.clone();
+        self.mcp_off = record.mcp_off.iter().cloned().collect();
         self.started_at = record.started_at;
         self.user_title = record.user_title.clone();
         self.agent_title = record.agent_title.clone();
@@ -185,6 +189,8 @@ impl Thread {
             started_at: history::now(),
             updated_at: history::now(),
             entries: vec![],
+            files: vec![],
+            mcp_off: vec![],
         };
         self.open_record(record, cx);
         self.importing = true;

@@ -192,6 +192,20 @@ impl AgentSettings {
         self.save(cx);
     }
 
+    /// Adds the MCP server `server`, replacing one with the same name.
+    pub fn upsert_mcp_server(&mut self, server: crate::config::McpServerConfig, cx: &mut Context<Self>) {
+        match self.config.mcp_servers.iter_mut().find(|s| s.name == server.name) {
+            Some(existing) => *existing = server,
+            None => self.config.mcp_servers.push(server),
+        }
+        self.save(cx);
+    }
+
+    pub fn remove_mcp_server(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.config.mcp_servers.retain(|s| s.name != name);
+        self.save(cx);
+    }
+
     /// Re-reads `agents.json` (after editing it by hand).
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         if !self.persist {

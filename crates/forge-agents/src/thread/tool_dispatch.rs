@@ -64,6 +64,7 @@ impl Thread {
         use crate::commit_proposal::Origin;
         use crate::forge_tools::{self as tools, str_arg};
         let crate::forge_mcp::ToolRequest { name, args, reply } = request;
+        *self.mcp_calls.entry(crate::forge_mcp::SERVER_NAME.to_string()).or_default() += 1;
         match name.as_str() {
             "propose_commit" => {
                 let Some(message) = str_arg(&args, "message") else {
@@ -201,8 +202,19 @@ impl Thread {
             }
             _ => {
                 let run = self.forge_tool_run(cx);
-                cx.spawn_in(window, async move |_, cx| {
-                    let _ = reply.send(run_forge_tool(run, &name, args, cx).await);
+                // A file read with Forge's tool is one of the session's files, like one the
+                // agent reads with a tool of its own.
+                let read = (name == "read_file").then(|| str_arg(&args, "path")).flatten().map(|path| if std::path::Path::new(&path).is_absolute() { PathBuf::from(path) } else { self.root.join(path) });
+                cx.spawn_in(window, async move |this, cx| {
+                    let answer = run_forge_tool(run, &name, args, cx).await;
+                    if let (Some(path), true) = (read, answer.is_ok()) {
+                        this.update(cx, |this, cx| {
+                            this.touch_file(&path, super::Touch::Read);
+                            this.changed(cx);
+                        })
+                        .ok();
+                    }
+                    let _ = reply.send(answer);
                 })
                 .detach();
             }

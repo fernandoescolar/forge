@@ -48,6 +48,12 @@ pub struct SessionRecord {
     pub started_at: u64,
     pub updated_at: u64,
     pub entries: Vec<RecordEntry>,
+    /// The files the agent touched (the thread's context panel lists them).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<crate::thread::SessionFile>,
+    /// The MCP servers turned off for this thread, by name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp_off: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -195,6 +201,8 @@ mod tests {
             started_at: updated_at,
             updated_at,
             entries,
+            files: vec![],
+            mcp_off: vec![],
         }
     }
 

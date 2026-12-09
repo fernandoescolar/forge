@@ -22,6 +22,8 @@ impl Thread {
         let changed: Vec<String> = self.changes.iter().map(|c| c.path.strip_prefix(&self.root).unwrap_or(&c.path).display().to_string()).collect();
         self.handoff_context = Some(handoff_summary(&from, &requests, last_answer.as_deref(), &plan, &changed));
         self.disconnect(cx);
+        // The new agent starts its own session.
+        self.resume = None;
         self.selected = ix;
         self.agent_name = None;
         // A new session: it gets the standing instructions too.

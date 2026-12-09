@@ -36,6 +36,7 @@ impl Thread {
         }
         if elicitation.is_some() && !opened {
             self.elicitations.remove(&request_id);
+            self.mcp_sign_in_closed(&request_id, false);
         }
         let option = match option {
             Some((id, _)) if opened => Some((id, "Opened in the browser; waiting for you to finish there…".to_string())),
@@ -76,6 +77,7 @@ impl Thread {
     pub(super) fn finish_elicitation(&mut self, elicitation_id: &str, cx: &mut Context<Self>) {
         let Some(request_id) = self.elicitations.iter().find(|(_, (_, id))| id == elicitation_id).map(|(r, _)| r.clone()) else { return };
         self.elicitations.remove(&request_id);
+        self.mcp_sign_in_closed(&request_id, true);
         let waiting = self.entries.iter().any(|e| matches!(e, Entry::Permission { request_id: r, resolved: None, .. } if *r == request_id));
         if waiting {
             // Done without the user (signed in already): nobody waits for this answer.

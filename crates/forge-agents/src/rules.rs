@@ -53,6 +53,15 @@ pub fn with_note(file: &str, note: &str) -> String {
     text
 }
 
+/// How many notes agents added to `file` (the instructions file's text): the bullets under
+/// [`NOTES_HEADING`].
+pub fn count_notes(file: &str) -> usize {
+    let Some(at) = file.find(NOTES_HEADING) else { return 0 };
+    let section = &file[at + NOTES_HEADING.len()..];
+    let section = section.find("\n#").map_or(section, |end| &section[..end]);
+    section.lines().filter(|line| line.starts_with("- ")).count()
+}
+
 #[derive(Debug, PartialEq)]
 pub struct Rules {
     /// Each file that has instructions, as shown to the user, with its text.

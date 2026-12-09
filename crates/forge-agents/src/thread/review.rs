@@ -172,6 +172,7 @@ impl Thread {
 
     pub(crate) fn record_write(&mut self, record: WriteRecord, cx: &mut Context<Self>) {
         self.warn_about_conflict(&record.path, cx);
+        self.touch_file(&record.path, if record.old_text.is_none() { super::Touch::Created } else { super::Touch::Written });
         // Right after the write the language servers haven't looked at it yet: the problems
         // the file shows are still the ones it had before.
         if !self.problem_baseline.contains_key(&record.path) {
@@ -313,6 +314,7 @@ impl Thread {
                     match result {
                         Ok(()) => {
                             this.changes.retain(|c| c.path != change.path);
+                            this.untouch_file(&change.path);
                             let name = change.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                             this.system(format!("Undid the agent's changes to {name}."), Color::Muted);
                         }

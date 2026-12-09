@@ -23,6 +23,7 @@ mod forge_debug;
 mod forge_read;
 pub mod forge_mcp;
 mod forge_tools;
+mod guidance;
 mod history;
 mod library;
 mod mentions;

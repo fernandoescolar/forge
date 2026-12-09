@@ -34,8 +34,10 @@ use ui::Color;
 use workspace::Workspace;
 
 mod checks;
+mod files;
 pub(crate) mod forms;
 mod handoff;
+mod mcp;
 mod permission_requests;
 mod persistence;
 mod proposals;
@@ -44,10 +46,13 @@ mod session_config;
 mod side_sessions;
 mod sign_in;
 mod tool_dispatch;
-mod tool_display;
+pub(crate) mod tool_display;
 mod typing;
 mod worktree_ops;
 
+pub use files::SessionFile;
+pub use mcp::{McpServerInfo, McpState, server_from_input};
+pub(crate) use files::Touch;
 use tool_display::{tool_detail, tool_location, tool_terminal, tool_title};
 pub(crate) use tool_dispatch::forge_tool_title;
 
@@ -413,10 +418,16 @@ pub struct Thread {
     /// Agent accepts embedded resources in prompts (`promptCapabilities.embeddedContext`).
     embedded_context: bool,
     accepts_images: bool,
-    /// MCP servers (ACP JSON) passed to every session.
-    mcp_servers: Vec<Value>,
-    /// The configured MCP servers that can't be offered, and why.
-    mcp_problems: Vec<String>,
+    /// The MCP servers `agents.json` lists (see `mcp`).
+    mcp_configs: Vec<crate::config::McpServerConfig>,
+    /// The ones turned off for this thread, by name.
+    pub(crate) mcp_off: std::collections::BTreeSet<String>,
+    /// What the running agent was given (ACP JSON), and its `initialize` answer.
+    mcp_given: Option<Vec<Value>>,
+    mcp_agent: Option<Value>,
+    /// The agent's process is being stopped to start again: its exit isn't the thread's.
+    expect_exit: bool,
+    _mcp_subscription: Option<gpui::Subscription>,
     /// The title the user gave the thread; it wins over the agent's.
     user_title: Option<String>,
     /// The title the agent gave the session (`session_info_update`).
@@ -435,6 +446,8 @@ pub struct Thread {
     /// Where the agent's session stood before each user message (`cursor_update`), by entry
     /// index: forking there continues from before that message.
     pub(crate) cursors: HashMap<usize, String>,
+    /// The files the agent touched in the session (see `files`).
+    pub(crate) files: Vec<SessionFile>,
     /// The session being opened is one of the agent's that Forge didn't save: it is loaded
     /// with its history replayed into the thread.
     importing: bool,
@@ -456,6 +469,13 @@ pub struct Thread {
     /// Pages the agent asked the user to open (an MCP server's sign-in), by permission
     /// request id: the URL and the elicitation id.
     elicitations: HashMap<String, (String, String)>,
+    /// The MCP servers that asked the user to sign in (by name): whether the request still
+    /// waits (its id), or was turned down.
+    pub(crate) mcp_sign_in: HashMap<String, Option<String>>,
+    /// The calls the agent made to each MCP server in this conversation, by name.
+    pub(crate) mcp_calls: HashMap<String, usize>,
+    /// The tool calls counted in `mcp_calls`, by id.
+    mcp_counted: std::collections::HashSet<String>,
     /// The session got Forge's tools.
     forge_tools: bool,
     /// Already told the user the agent isn't signed in (once per connection).
@@ -471,6 +491,8 @@ pub struct Thread {
     first_prompt: bool,
     /// The session already has the user's standing instructions (`rules`).
     rules_sent: bool,
+    /// The instructions files sent in this session, as `rules::Rules` names them.
+    pub(crate) rules_sources: Vec<String>,
     /// What the agent that had the thread before did, for the next message to the one that
     /// takes over (see [`Thread::hand_off`]).
     handoff_context: Option<String>,
@@ -614,9 +636,9 @@ impl Thread {
         })
         .detach();
 
-        let (mcp_servers, mcp_problems): (Vec<_>, Vec<_>) = config.as_ref().map(|c| c.mcp_servers.iter().map(|m| m.to_acp()).collect::<Vec<_>>()).unwrap_or_default().into_iter().partition(Result::is_ok);
-        let mcp_servers: Vec<Value> = mcp_servers.into_iter().filter_map(Result::ok).collect();
-        let mcp_problems: Vec<String> = mcp_problems.into_iter().filter_map(Result::err).collect();
+        let mcp_configs = config.as_ref().map(|c| c.mcp_servers.clone()).unwrap_or_default();
+        // They follow agents.json while the thread is open (the agent, when it starts again).
+        let mcp_subscription = crate::settings::try_global(cx).map(|settings| cx.observe(&settings, |this: &mut Self, settings, cx| this.set_mcp_configs(settings.read(cx).config().mcp_servers.clone(), cx)));
         let agents = config.as_ref().map(|c| c.agents.clone()).unwrap_or_default();
         Self {
             runtime,
@@ -655,8 +677,12 @@ impl Thread {
             _permissions_subscription: permissions_subscription,
             embedded_context: false,
             accepts_images: false,
-            mcp_servers,
-            mcp_problems,
+            mcp_configs,
+            mcp_off: Default::default(),
+            mcp_given: None,
+            mcp_agent: None,
+            expect_exit: false,
+            _mcp_subscription: mcp_subscription,
             user_title: None,
             agent_title: None,
             can_set_title: false,
@@ -665,6 +691,7 @@ impl Thread {
             can_logout: false,
             session_caps: Value::Null,
             cursors: HashMap::new(),
+            files: Vec::new(),
             importing: false,
             fork_from: None,
             fork_input: None,
@@ -673,6 +700,9 @@ impl Thread {
             host_port: Default::default(),
             git_redirects: HashMap::new(),
             elicitations: HashMap::new(),
+            mcp_sign_in: HashMap::new(),
+            mcp_calls: HashMap::new(),
+            mcp_counted: Default::default(),
             forge_tools: false,
             warned_auth: false,
             auth_methods: vec![],
@@ -680,6 +710,7 @@ impl Thread {
             queued_prompt: None,
             first_prompt: false,
             rules_sent: false,
+            rules_sources: Vec::new(),
             handoff_context: None,
             queue: Vec::new(),
             restart_keeping_transcript: false,
@@ -709,6 +740,27 @@ impl Thread {
     }
 
     /// The agent session, while connected or once resumed from history.
+    /// Whether the thread shows a conversation whose session can be picked up again
+    /// (one opened from history, or whose agent stopped): `resume_session` does it.
+    pub fn can_resume(&self) -> bool {
+        self.status == Status::Disconnected && self.resume.is_some() && !self.ended && !self.agents.is_empty()
+    }
+
+    /// Starts the agent again on the thread's session, to carry on with the conversation.
+    pub fn resume_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.can_resume() {
+            self.connect(window, cx);
+        }
+    }
+
+    /// Stops the agent's process as if it had died (for tests).
+    #[cfg(test)]
+    pub(crate) fn kill_agent(&self, cx: &mut Context<Self>) {
+        let Some((id, _)) = self.connected.clone() else { return };
+        let rt = self.runtime.clone();
+        Tokio::spawn(cx, async move { rt.stop(&id).await }).detach();
+    }
+
     pub fn session_id(&self) -> Option<&str> {
         self.connected.as_ref().map(|(_, s)| s.as_str()).or(self.resume.as_ref().map(|r| r.session_id.as_str()))
     }
@@ -915,6 +967,8 @@ impl Thread {
         self.auth_pending = None;
         self.status = Status::Connecting;
         let resume = self.resume.take();
+        // Kept to try again if connecting fails.
+        let resume_back = resume.clone();
         // An imported session's history is the thread's: its replay is shown.
         self.replaying = resume.is_some() && !self.importing;
         let importing = self.importing;
@@ -924,6 +978,9 @@ impl Thread {
             self.user_title = None;
             self.agent_title = None;
             self.cursors.clear();
+            self.files.clear();
+            self.mcp_calls.clear();
+            self.mcp_counted.clear();
             self.entries.clear();
             self.checkpoints.clear();
             self.started_at = history::now();
@@ -938,7 +995,9 @@ impl Thread {
         });
         let (rt, root, id) = (self.runtime.clone(), self.root.clone(), spec.id.clone());
         let resume_id = resume.as_ref().map(|r| r.session_id.clone());
-        let mut mcp = self.mcp_servers.clone();
+        self.mcp_sign_in.clear();
+        let (mut mcp, mcp_problems) = self.mcp_offer();
+        let mcp_offered = mcp.clone();
         let tool_timeout = self.tool_timeout_seconds;
         let forge_server = self.forge_mcp.as_ref().map(|r| r.acp_server());
         let forge_url = self.forge_mcp.as_ref().map(|r| r.url().to_string());
@@ -1051,7 +1110,7 @@ impl Thread {
                         this.read_modes(&modes);
                         this.config_options = config_options;
                         this.auth_methods = parse_auth_methods(&init, &spec_for_auth);
-                        this.agent_name = init.pointer("/agentInfo/name").and_then(Value::as_str).map(str::to_string);
+                        this.agent_name = agent_display_name(&spec_for_auth, &init);
                         this.embedded_context = init.pointer("/agentCapabilities/promptCapabilities/embeddedContext").and_then(Value::as_bool).unwrap_or(false);
                         this.accepts_images = init.pointer("/agentCapabilities/promptCapabilities/image").and_then(Value::as_bool).unwrap_or(false);
                         this.steering = init.pointer("/_meta/steering/supported").and_then(Value::as_bool).unwrap_or(false);
@@ -1078,13 +1137,14 @@ impl Thread {
                         if let Some(text) = this.fork_input.take() {
                             cx.emit(ThreadEvent::RestoreInput(text));
                         }
-                        let unsupported: Vec<String> = this
-                            .mcp_servers
+                        this.mcp_started(&init);
+                        let unsupported: Vec<String> = mcp_offered
                             .iter()
                             .filter(|s| !mcp_supported(s, &init))
                             .map(|s| format!("MCP server \"{}\": {name} doesn't take {} servers.", s["name"].as_str().unwrap_or_default(), s["type"].as_str().unwrap_or_default().to_uppercase()))
                             .collect();
-                        for problem in this.mcp_problems.clone().into_iter().chain(unsupported) {
+                        // (Once: after a restart the context panel still says so.)
+                        for problem in mcp_problems.into_iter().chain(unsupported).filter(|_| !restart) {
                             this.system(problem, Color::Warning);
                         }
                         if this.forge_tools && resumed.is_none() && !other_shell_hooks.is_empty() {
@@ -1110,6 +1170,9 @@ impl Thread {
                     Err(e) => {
                         this.status = Status::Disconnected;
                         this.importing = false;
+                        if this.resume.is_none() {
+                            this.resume = resume_back;
+                        }
                         this.system(format!("Could not connect: {e:#}"), Color::Error);
                         if let Some(init) = initialized.lock().unwrap().take() {
                             this.auth_methods = parse_auth_methods(&init, &spec_for_auth);
@@ -1217,6 +1280,7 @@ impl Thread {
             } {
                 blocks.push(rules.block());
                 this.update(cx, |this, cx| {
+                    this.rules_sources = rules.sources.iter().map(|(name, _)| name.clone()).collect();
                     this.system(format!("Sent your instructions from {}.", rules.label()), Color::Muted);
                     this.changed(cx);
                 })
@@ -1567,6 +1631,11 @@ impl Thread {
         })
     }
 
+    /// Which agent the thread talks to, of the ones Forge knows.
+    pub(crate) fn agent_kind(&self) -> crate::agent_setup::AgentKind {
+        self.agents.get(self.selected).map_or(crate::agent_setup::AgentKind::Other, crate::agent_setup::kind)
+    }
+
     /// The project's instructions files (agents.json `instructions_files`).
     pub(crate) fn instructions_files(&self) -> Vec<String> {
         self.config.as_ref().map(|c| c.instructions_files.clone()).unwrap_or_else(crate::config::default_instructions_files)
@@ -1588,10 +1657,20 @@ impl Thread {
                 }
                 return;
             }
+            // Stopped to start again (`restart_agent`).
+            AgentEvent::Exited { agent_id, .. } if ours(&agent_id) && self.expect_exit => {
+                self.expect_exit = false;
+                return;
+            }
             AgentEvent::Exited { agent_id, code } if ours(&agent_id) => {
                 self.flush_typing(window, cx);
                 self.persist(cx);
-                self.connected = None;
+                // The conversation can go on in the same session (`resume_session`).
+                if let Some((agent_id, session_id)) = self.connected.take()
+                    && self.entries.iter().any(|e| matches!(e, Entry::User(..)))
+                {
+                    self.resume = Some(self.record(agent_id, session_id, vec![]));
+                }
                 self.status = Status::Disconnected;
                 self.system(format!("Agent exited{}.", code.map(|c| format!(" with code {c}")).unwrap_or_default()), Color::Muted);
             }
@@ -1630,6 +1709,7 @@ impl Thread {
                     })
                     .collect();
                 let tool_call_id = params.pointer("/toolCall/toolCallId").and_then(Value::as_str).map(str::to_string);
+                self.mcp_asked_sign_in(&title, &request_id);
                 self.elicitations.insert(request_id.clone(), (url, elicitation_id));
                 self.entries.push(Entry::Permission { request_id, tool_call_id, title, options, resolved: None, diffs: vec![] });
                 self.changed(cx);
@@ -1763,6 +1843,12 @@ impl Thread {
                     _ => None,
                 });
             }
+            // A call that failed touched nothing.
+            if u.get("status").and_then(Value::as_str) != Some("failed") {
+                for (path, touch) in files::tool_touches(&u, location.kind.as_deref()) {
+                    self.touch_file(&path, touch);
+                }
+            }
             self.location = Some(location);
         }
         let text = u.pointer("/content/text").and_then(Value::as_str).unwrap_or_default().to_string();
@@ -1796,7 +1882,9 @@ impl Thread {
                 if let Some(id) = &display {
                     self.add_display_terminal(id, window, cx);
                 }
-                let (title, command) = tool_title(&u, &self.root);
+                let servers = self.mcp_server_names();
+                let (title, command) = tool_title(&u, &self.root, &servers);
+                self.count_mcp_call(&u, &servers);
                 self.entries.push(Entry::Tool {
                     id: str_of("toolCallId").unwrap_or_default(),
                     title: title.unwrap_or_else(|| "Tool call".into()),
@@ -1821,7 +1909,20 @@ impl Thread {
                 }
                 let edits = Edit::all_from_tool_call(&u);
                 let mut new_diffs = (!edits.is_empty()).then(|| self.diff_views(edits, window, cx));
-                let (new_title, new_command) = tool_title(&u, &self.root);
+                // Updates often leave the kind out: it is the tool call's.
+                let mut known = u.clone();
+                if known.get("kind").is_none()
+                    && let Some(kind) = self.entries.iter().find_map(|e| match e {
+                        Entry::Tool { id: tid, kind, .. } if *tid == id && !kind.is_empty() => Some(kind.clone()),
+                        _ => None,
+                    })
+                {
+                    known["kind"] = Value::String(kind);
+                }
+                let servers = self.mcp_server_names();
+                let (new_title, new_command) = tool_title(&known, &self.root, &servers);
+                // (OpenCode says what its code calls only once it runs.)
+                self.count_mcp_call(&known, &servers);
                 let completed = str_of("status").as_deref() == Some("completed");
                 for entry in &mut self.entries {
                     if let Entry::Tool { id: tid, title, status, detail, terminal, diffs, command, .. } = entry {
@@ -1996,6 +2097,24 @@ fn same_text(a: &str, b: &str) -> bool {
 
 /// The agent's plan for this turn: updated where it is, so the entries after it keep their
 /// places (cards waiting on the user are found by them); a new turn gets a plan of its own.
+/// What the thread calls the agent: the name of one Forge knows, else the title it gives
+/// itself (`agentInfo.title`), else its name, which for adapters is a package
+/// (`@agentclientprotocol/claude-agent-acp`).
+fn agent_display_name(spec: &AgentSpec, init: &Value) -> Option<String> {
+    use crate::agent_setup::AgentKind;
+    let known = match crate::agent_setup::kind(spec) {
+        AgentKind::Claude => Some("Claude Code"),
+        AgentKind::Codex => Some("Codex"),
+        AgentKind::Copilot => Some("Copilot"),
+        AgentKind::Gemini => Some("Gemini"),
+        AgentKind::Antigravity => Some("Antigravity"),
+        AgentKind::OpenCode => Some("OpenCode"),
+        AgentKind::Other => None,
+    };
+    let info = |key: &str| init.pointer(&format!("/agentInfo/{key}")).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    known.map(str::to_string).or_else(|| info("title")).or_else(|| info("name"))
+}
+
 /// Whether the agent `init` describes takes the MCP server `server` (remote ones need
 /// `mcpCapabilities.http` or `.sse`; local ones every agent takes).
 fn mcp_supported(server: &Value, init: &Value) -> bool {
@@ -2006,7 +2125,7 @@ fn mcp_supported(server: &Value, init: &Value) -> bool {
 }
 
 /// The host of `url`, to say where a page leads (the whole URL if it has none).
-fn url_host(url: &str) -> &str {
+pub(crate) fn url_host(url: &str) -> &str {
     url.split_once("://").map_or(url, |(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or(rest))
 }
 
