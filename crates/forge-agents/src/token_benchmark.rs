@@ -1,6 +1,8 @@
 //! Opt-in experiment: `cargo test -p forge-agents token_benchmark -- --ignored --nocapture`.
 //! Requires OpenCode and access to its free models. Uses an empty temporary project and
-//! Forge's core MCP tools, not tools registered by other crates or extensions.
+//! Forge's core MCP tools, not tools registered by other crates or extensions. The
+//! baseline is what Forge sends OpenCode: its guide in the instructions file `agent_setup`
+//! writes, and [`crate::forge_mcp::first_message_instructions`] with the first message.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -36,7 +38,8 @@ impl WorkspaceEngine for EmptyWorkspace {
 
 #[derive(Clone, Copy, Debug)]
 struct Case {
-    duplicate_instructions: bool,
+    /// The whole guide with the first message too, as Forge sent it before (twice, then).
+    guide_in_first_message: bool,
     code_mode: bool,
 }
 
@@ -78,9 +81,6 @@ async fn measure(case: Case, root: &Path) -> anyhow::Result<Usage> {
         .ok_or_else(|| anyhow::anyhow!("OpenCode setup did not provide its configuration"))?;
     let mut value: Value = serde_json::from_str(config)?;
     value["model"] = json!(MODEL);
-    if !case.duplicate_instructions {
-        value.as_object_mut().unwrap().remove("instructions");
-    }
     *config = value.to_string();
 
     let (events, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -106,10 +106,14 @@ async fn measure(case: Case, root: &Path) -> anyhow::Result<Usage> {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
         }).await.map_err(|_| anyhow::anyhow!("OpenCode did not list Forge's MCP tools"))?;
-        let result = tokio::time::timeout(Duration::from_secs(120), runtime.prompt_content("opencode", session_id, vec![
-            json!({ "type": "text", "text": PROMPT }),
-            json!({ "type": "text", "text": crate::forge_mcp::instructions(root) }),
-        ])).await.map_err(|_| anyhow::anyhow!("OpenCode did not finish the prompt within 120 seconds"))??;
+        let guide = if case.guide_in_first_message {
+            Some(crate::forge_mcp::instructions(root))
+        } else {
+            crate::forge_mcp::first_message_instructions(root, &crate::agent_setup::AgentKind::OpenCode, true)
+        };
+        let mut blocks = vec![json!({ "type": "text", "text": PROMPT })];
+        blocks.extend(guide.map(|text| json!({ "type": "text", "text": text })));
+        let result = tokio::time::timeout(Duration::from_secs(120), runtime.prompt_content("opencode", session_id, blocks)).await.map_err(|_| anyhow::anyhow!("OpenCode did not finish the prompt within 120 seconds"))??;
         anyhow::ensure!(result["stopReason"] == "end_turn", "unexpected stop reason: {result}");
         anyhow::ensure!(!called.load(Ordering::SeqCst), "the agent called a Forge tool");
         while let Ok(event) = event_rx.try_recv() {
@@ -135,10 +139,10 @@ async fn measure(case: Case, root: &Path) -> anyhow::Result<Usage> {
 async fn compare_opencode_context_overhead() -> anyhow::Result<()> {
     let root = tempfile::tempdir()?;
     let cases = [
-        Case { duplicate_instructions: true, code_mode: false },
-        Case { duplicate_instructions: false, code_mode: false },
-        Case { duplicate_instructions: true, code_mode: true },
-        Case { duplicate_instructions: false, code_mode: true },
+        Case { guide_in_first_message: false, code_mode: false },
+        Case { guide_in_first_message: true, code_mode: false },
+        Case { guide_in_first_message: false, code_mode: true },
+        Case { guide_in_first_message: true, code_mode: true },
     ];
     let mut inputs = Vec::new();
     for case in cases {
@@ -146,7 +150,7 @@ async fn compare_opencode_context_overhead() -> anyhow::Result<()> {
         println!("{case:?}: {} input, {} output, {:?} cache read", usage.input, usage.output, usage.cache_read);
         inputs.push(i128::from(usage.input));
     }
-    println!("Input differences from baseline: deduplicate={:+}, code mode={:+}, both={:+}",
+    println!("Input differences from what Forge sends: guide twice={:+}, code mode={:+}, both={:+}",
         inputs[1] - inputs[0], inputs[2] - inputs[0], inputs[3] - inputs[0]);
     Ok(())
 }
