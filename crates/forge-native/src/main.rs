@@ -514,6 +514,7 @@ fn bind_forge_keys(cx: &mut App) {
             forge_ui::key_binding("secondary-k secondary-shift-k", project_bookmarks::ToggleProjectBookmarks, Some("Workspace"), cx),
         ]);
     }
+    menus::bind_zoom_keys(cx);
     // Focus mode, after VS Code's Zen Mode (Zed has ⌘K Z for soft wrap).
     cx.bind_keys([forge_ui::key_binding("secondary-k f", docks::ToggleFocusMode, Some("Workspace"), cx)]);
 }
@@ -645,6 +646,10 @@ mod tests {
             })
         };
         assert_eq!(action_for("secondary-q", "", cx).as_deref(), Some("forge::Quit"));
+        // Zoom takes code and interface together.
+        assert_eq!(action_for("secondary-=", "Workspace", cx).as_deref(), Some("forge::ZoomIn"));
+        assert_eq!(action_for("secondary--", "Workspace", cx).as_deref(), Some("forge::ZoomOut"));
+        assert_eq!(action_for("secondary-0", "Workspace", cx).as_deref(), Some("forge::ResetAllZoom"));
         assert_eq!(action_for("secondary-shift-b", "Workspace", cx).as_deref(), Some("dotnet::Build"));
         if cfg!(target_os = "macos") {
             assert_eq!(action_for("cmd-h", "", cx).as_deref(), Some("forge::Hide"));

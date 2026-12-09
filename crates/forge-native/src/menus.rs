@@ -56,6 +56,10 @@ actions!(
         Zoom,
         /// Toggles the window between full screen and windowed.
         ToggleFullScreen,
+        /// Makes code and interface bigger together, until Forge restarts.
+        ZoomIn,
+        /// Makes code and interface smaller together, until Forge restarts.
+        ZoomOut,
         /// Makes the editor font bigger.
         IncreaseFontSize,
         /// Makes the editor font smaller.
@@ -116,10 +120,6 @@ pub fn init(cx: &mut App) {
         filter.hide_action_types(&[std::any::TypeId::of::<OpenRecentProject>()]);
     });
     cx.bind_keys([
-        forge_ui::key_binding("secondary-=", IncreaseFontSize, None, cx),
-        forge_ui::key_binding("secondary-+", IncreaseFontSize, None, cx),
-        forge_ui::key_binding("secondary--", DecreaseFontSize, None, cx),
-        forge_ui::key_binding("secondary-0", ResetFontSize, None, cx),
         forge_ui::key_binding("secondary-k =", IncreaseUiSize, None, cx),
         forge_ui::key_binding("secondary-k +", IncreaseUiSize, None, cx),
         forge_ui::key_binding("secondary-k -", DecreaseUiSize, None, cx),
@@ -199,6 +199,8 @@ pub fn init(cx: &mut App) {
             .register_action(|ws, action: &zed_actions::OpenRecent, window, cx| {
                 crate::welcome::open_recent(ws, action.create_new_window.unwrap_or(false), window, cx)
             })
+            .register_action(|_, _: &ZoomIn, _, cx| zoom(1.0, cx))
+            .register_action(|_, _: &ZoomOut, _, cx| zoom(-1.0, cx))
             .register_action(|_, _: &IncreaseFontSize, _, cx| theme_settings::increase_buffer_font_size(cx))
             .register_action(|_, _: &DecreaseFontSize, _, cx| theme_settings::decrease_buffer_font_size(cx))
             .register_action(|_, _: &ResetFontSize, _, cx| theme_settings::reset_buffer_font_size(cx))
@@ -229,6 +231,28 @@ pub fn init(cx: &mut App) {
             });
     })
     .detach();
+}
+
+/// ⌘= ⌘− ⌘0 for the zoom of code and interface together. Bound after Zed's keymap, where
+/// the same keys change the editor font alone.
+pub fn bind_zoom_keys(cx: &mut App) {
+    cx.bind_keys([
+        forge_ui::key_binding("secondary-=", ZoomIn, None, cx),
+        forge_ui::key_binding("secondary-+", ZoomIn, None, cx),
+        forge_ui::key_binding("secondary--", ZoomOut, None, cx),
+        forge_ui::key_binding("secondary-0", ResetAllZoom, None, cx),
+    ]);
+}
+
+/// Code and interface together, a pixel each in the direction of `delta`, so the difference between the two
+/// sizes stays as the user set it.
+fn zoom(delta: f32, cx: &mut App) {
+    if delta > 0.0 {
+        theme_settings::increase_buffer_font_size(cx);
+    } else {
+        theme_settings::decrease_buffer_font_size(cx);
+    }
+    adjust_ui_size(delta, cx);
 }
 
 /// The interface's size, by `delta` pixels of its font (which sizes icons, bars and spacing
@@ -809,14 +833,19 @@ fn mac_view_menu(state: &MenuState, panels: MenuItem) -> Menu {
             MenuItem::action("Color Palettes Folder", OpenPalettesFolder),
         ])),
         MenuItem::separator(),
-        MenuItem::action("Zoom In", IncreaseFontSize),
-        MenuItem::action("Zoom Out", DecreaseFontSize),
-        MenuItem::action("Actual Size", ResetFontSize),
-        MenuItem::separator(),
-        MenuItem::action("Bigger Interface", IncreaseUiSize),
-        MenuItem::action("Smaller Interface", DecreaseUiSize),
-        MenuItem::action("Actual Interface Size", ResetUiSize),
-        MenuItem::action("Reset All Zoom", ResetAllZoom),
+        MenuItem::action("Zoom In", ZoomIn),
+        MenuItem::action("Zoom Out", ZoomOut),
+        MenuItem::action("Actual Size", ResetAllZoom),
+        MenuItem::submenu(Menu::new("Code Size").items([
+            MenuItem::action("Bigger Code", IncreaseFontSize),
+            MenuItem::action("Smaller Code", DecreaseFontSize),
+            MenuItem::action("Actual Code Size", ResetFontSize),
+        ])),
+        MenuItem::submenu(Menu::new("Interface Size").items([
+            MenuItem::action("Bigger Interface", IncreaseUiSize),
+            MenuItem::action("Smaller Interface", DecreaseUiSize),
+            MenuItem::action("Actual Interface Size", ResetUiSize),
+        ])),
         MenuItem::separator(),
         MenuItem::action(if state.fullscreen { "Exit Full Screen" } else { "Enter Full Screen" }, ToggleFullScreen),
     ])
@@ -843,14 +872,19 @@ fn other_view_menu(state: &MenuState, panels: MenuItem) -> Menu {
         MenuItem::submenu(Menu::new("Layout").items(layout)),
         editor_options(),
         MenuItem::separator(),
-        MenuItem::action("Zoom In", IncreaseFontSize),
-        MenuItem::action("Zoom Out", DecreaseFontSize),
-        MenuItem::action("Reset Zoom", ResetFontSize),
-        MenuItem::separator(),
-        MenuItem::action("Bigger Interface", IncreaseUiSize),
-        MenuItem::action("Smaller Interface", DecreaseUiSize),
-        MenuItem::action("Reset Interface Size", ResetUiSize),
-        MenuItem::action("Reset All Zoom", ResetAllZoom),
+        MenuItem::action("Zoom In", ZoomIn),
+        MenuItem::action("Zoom Out", ZoomOut),
+        MenuItem::action("Reset Zoom", ResetAllZoom),
+        MenuItem::submenu(Menu::new("Code Size").items([
+            MenuItem::action("Bigger Code", IncreaseFontSize),
+            MenuItem::action("Smaller Code", DecreaseFontSize),
+            MenuItem::action("Reset Code Size", ResetFontSize),
+        ])),
+        MenuItem::submenu(Menu::new("Interface Size").items([
+            MenuItem::action("Bigger Interface", IncreaseUiSize),
+            MenuItem::action("Smaller Interface", DecreaseUiSize),
+            MenuItem::action("Reset Interface Size", ResetUiSize),
+        ])),
         MenuItem::separator(),
         MenuItem::action("Full Screen", ToggleFullScreen).checked(state.fullscreen),
     ])
@@ -1273,6 +1307,25 @@ mod tests {
 
     /// Every menu item must be backed by a handler: with an editor focused in a workspace
     /// window, no item may come out disabled.
+    #[gpui::test]
+    async fn zoom_moves_code_and_interface_together(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let store = settings::SettingsStore::test(cx);
+            cx.set_global(store);
+            theme_settings::init(::theme::LoadThemes::JustBase, cx);
+            let sizes = |cx: &App| {
+                let theme = <theme_settings::ThemeSettings as settings::Settings>::get_global(cx);
+                (f32::from(theme.buffer_font_size(cx)), f32::from(theme.ui_font_size(cx)))
+            };
+            let (code, ui) = sizes(cx);
+            zoom(1.0, cx);
+            zoom(1.0, cx);
+            assert_eq!(sizes(cx), (code + 2.0, ui + 2.0));
+            zoom(-1.0, cx);
+            assert_eq!(sizes(cx), (code + 1.0, ui + 1.0));
+        });
+    }
+
     #[gpui::test]
     async fn every_menu_item_has_a_handler(cx: &mut TestAppContext) {
         let params = cx.update(workspace::AppState::test);

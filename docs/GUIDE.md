@@ -183,7 +183,7 @@ When you save a palette, its theme reloads. Syntax scopes inherit from their pre
 
 **From extensions.** Extensions can bring themes and icon themes too. They show in the selectors while the extension is installed. *Install Themes* in either selector opens the Extensions panel. See [EXTENSIONS.md](EXTENSIONS.md#themes-and-icon-themes).
 
-**Interface size.** View › *Bigger Interface* and *Smaller Interface* (⌘K = and ⌘K −) change the size of everything around the editor: text, icons, buttons and bars. *Actual Interface Size* (⌘K 0) goes back to the `ui_font_size` setting, which sets the size Forge starts with. View › *Zoom In* and *Zoom Out* change only the editor's font. **Density** on the Appearance page leaves more or less room around buttons, rows and bars (compact, default or comfortable).
+**Zoom.** View › *Zoom In* and *Zoom Out* (⌘= and ⌘−) make the code and everything around it (text, icons, buttons and bars) bigger or smaller together, keeping the difference between the two sizes. *Reset Zoom* (⌘0) goes back to the `buffer_font_size` and `ui_font_size` settings, which set the sizes Forge starts with. To change only one of them, use View › *Code Size*, or View › *Interface Size* (⌘K =, ⌘K − and ⌘K 0). **Density** on the Appearance page leaves more or less room around buttons, rows and bars (compact, default or comfortable).
 
 ## Run and debug
 
