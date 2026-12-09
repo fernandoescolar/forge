@@ -61,6 +61,18 @@ pub fn open(workspace: &mut Workspace, page: Option<&str>, window: &mut Window, 
     workspace.add_item_to_active_pane(Box::new(view), None, true, window, cx);
 }
 
+/// Opens the settings on `page`, searching for `title` so the setting shows on its own.
+pub(crate) fn open_setting(workspace: &mut Workspace, page: &str, title: &str, window: &mut Window, cx: &mut Context<Workspace>) {
+    open(workspace, Some(page), window, cx);
+    let view = workspace.items_of_type::<SettingsView>(cx).next();
+    if let Some(view) = view {
+        view.update(cx, |view, cx| {
+            view.search.update(cx, |search, cx| search.set_text(title, window, cx));
+            cx.notify();
+        });
+    }
+}
+
 /// Sections of `settings.json`: (id, title, top-level keys in order). Keys the schema
 /// doesn't have are skipped; the rest of the schema, minus [`HIDDEN`], goes to Advanced.
 const CORE_PAGES: &[(&str, &str, &[&str])] = &[
@@ -118,7 +130,7 @@ const HIDDEN: &[&str] = &[
 ];
 
 /// Registers the `settings.json` pages, once (theme names are read when the tab first opens).
-fn register_core_pages(cx: &mut App) {
+pub(crate) fn register_core_pages(cx: &mut App) {
     let registry = SettingsRegistry::global(cx);
     if registry.read(cx).page("editor").is_some() {
         return;

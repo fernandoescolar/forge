@@ -896,6 +896,7 @@ fn go_menu() -> Menu {
         MenuItem::action("Back", workspace::GoBack),
         MenuItem::action("Forward", workspace::GoForward),
         MenuItem::separator(),
+        MenuItem::action("Search Everywhere…", crate::search_everywhere::SearchEverywhere),
         MenuItem::action("Go to File…", workspace::ToggleFileFinder::default()),
         MenuItem::action("Go to Symbol…", zed_actions::outline::ToggleOutline),
         MenuItem::action("Go to Line…", ed::ToggleGoToLine),
@@ -1362,6 +1363,8 @@ mod tests {
             forge_languages::language_servers::init(cx);
             init(cx);
             crate::open_editors::init(cx);
+            crate::todo_panel::init(cx);
+            crate::search_everywhere::init(cx);
             crate::docks::init(cx);
             crate::docks::init_modes(cx);
             crate::notification_center::init(cx);

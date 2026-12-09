@@ -94,6 +94,8 @@ util = { path = "../../vendor/zed/crates/util" }
 workspace = { path = "../../vendor/zed/crates/workspace" }
 zed_actions = { path = "../../vendor/zed/crates/zed_actions" }
 log = "0.4"
+fuzzy = { path = "../../vendor/zed/crates/fuzzy" }
+picker = { path = "../../vendor/zed/crates/picker" }
 futures = "0.3"
 env_logger = "0.11"
 semver = "1"

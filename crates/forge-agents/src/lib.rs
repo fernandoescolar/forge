@@ -44,6 +44,9 @@ pub mod shell_translate;
 mod terminals;
 mod verify;
 
+#[cfg(test)]
+mod token_benchmark;
+
 pub use configure::ConfigureForge;
 pub use fix_with_agent::{FixProblemAtCursor, FixProblemsInFile, FixProblemsInProject};
 pub use thread::{Status, Thread, ThreadEvent};

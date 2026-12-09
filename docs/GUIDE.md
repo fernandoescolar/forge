@@ -83,6 +83,7 @@ This is a preview. Some of Forge's features don't work on a remote folder yet: c
 
 ## Search and replace
 
+- **Everywhere at once:** ⌘T (Go › *Search Everywhere…*), like *Go to All* in Visual Studio and Rider, searches in one box the project's files, its symbols (classes, methods… from the language servers, which add them a moment later), the commands and the settings. Each row says what it is; Enter opens the file, goes to the symbol, runs the command or opens the setting. The last row, *Find "…" in files*, searches the text in the whole project. To keep one kind, start with `/` for files, `#` for symbols, `>` for commands or `@` for settings.
 - **In the open file:** ⌘F (Edit › Find) opens the find bar above the editor, with the selection or the word under the cursor as the query. Matches highlight as you type; Enter and ⇧Enter (or ⌘G and ⇧⌘G) go to the next and previous one, ⌥Enter selects them all, and Escape closes the bar. ⌥⌘L limits the search to the selection.
 - **In the whole project:** ⌘⇧F (Edit › Find in Project) opens a search tab. Type the query and press Enter: the results show as excerpts of every file that matches, which you can edit in place. ⌘⇧F again goes back to the query; Escape moves between the query and the results. ⌘⇧J shows the *include* and *exclude* filters (paths or globs such as `src/**/*.cs`, separated by commas); the button next to them also searches files your `.gitignore` leaves out.
 - **Options:** the buttons at the end of the query, or ⌥⌘C *match case*, ⌥⌘W *whole word* and ⌥⌘X *regular expression*. With a regular expression, the replacement can use the groups it captured (`$1`).
@@ -95,6 +96,14 @@ This is a preview. Some of Forge's features don't work on a remote folder yet: c
 - **Bookmarks:** mark lines to come back to them. Go › Bookmarks › *Toggle Bookmark* (⌘K ⌘K) adds one at the cursor's line or removes it (*Toggle Bookmark with Label…* names it), and the gutter shows it. ⌘K ⌘N and ⌘K ⌘⇧N go to the next and previous bookmark in the file. *Find Bookmark…* (⌘K ⌘⇧K) searches the project's bookmarks, with a preview, and *All Bookmarks* shows them as excerpts in one tab. Forge keeps them with the project. Turn the gutter marks off with `"gutter": { "bookmarks": false }`.
 - **Recent tabs:** Ctrl+Tab lists the pane's tabs, the last one you used first: keep Ctrl down and press Tab to move down the list (Shift to move up), and let go to switch. Go › *All Open Tabs…* lists the tabs of every pane, to search by name.
 - **Previews:** right-click a Markdown, SVG or table file (`.csv`, `.tsv`, `.jsonl`…) and choose *Open … Preview*, or press ⌘⇧V, to see it rendered: tables as a grid you can move around with the arrow keys and select in.
+
+## TODO comments
+
+The TODO panel (View › Panels › *TODO*, at the bottom at first) lists the project's comments that start with `TODO`, `FIXME`, `HACK`, `XXX` or `BUG`, grouped by file, with what follows the word and its line. Click a comment to go to it, and a file's name to fold it. Files your `.gitignore` leaves out don't count, and unsaved edits do.
+
+- **Only your changes:** the branch button in the header keeps the files with uncommitted changes (new ones included), to see what you left to do before committing.
+- **Up to date:** the list is searched again when files change, while the panel shows; the arrow button searches again now. It stops at 5,000 comments.
+- **In comments only:** the word must come after a comment mark (`//`, `#`, `/*`, `--`, `<!--`…) and stand on its own, so `TODOS`, `todo` or an enum value named `BUG` don't count. A `(name)`, `:` or `-` after it is left out.
 
 ## Local history
 

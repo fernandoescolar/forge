@@ -24,6 +24,8 @@ mod settings_view;
 mod single_instance;
 mod debug_console;
 mod open_editors;
+mod search_everywhere;
+mod todo_panel;
 mod prompts;
 mod remote;
 mod previews;
@@ -242,6 +244,8 @@ fn main() {
         menus::init(cx);
         windows::init(cx);
         open_editors::init(cx);
+        todo_panel::init(cx);
+        search_everywhere::init(cx);
         debug_console::init(cx);
         docks::init(cx);
         docks::init_modes(cx);
@@ -515,6 +519,9 @@ fn bind_forge_keys(cx: &mut App) {
         ]);
     }
     menus::bind_zoom_keys(cx);
+    // Search Everywhere on ⌘T, as Go to All in Visual Studio and Rider (Zed's ⌘T, project
+    // symbols, is part of it).
+    cx.bind_keys([forge_ui::key_binding("secondary-t", search_everywhere::SearchEverywhere, Some("Workspace"), cx)]);
     // Focus mode, after VS Code's Zen Mode (Zed has ⌘K Z for soft wrap).
     cx.bind_keys([forge_ui::key_binding("secondary-k f", docks::ToggleFocusMode, Some("Workspace"), cx)]);
 }
@@ -551,6 +558,8 @@ pub(crate) fn add_panels_to_new_workspaces(cx: &mut App) {
                 workspace.add_panel(history_panel.clone(), window, cx);
                 let open_editors = cx.new(|cx| open_editors::OpenEditorsPanel::new(workspace, window, cx));
                 workspace.add_panel(open_editors.clone(), window, cx);
+                let todo_panel = cx.new(|cx| todo_panel::TodoPanel::new(workspace, window, cx));
+                workspace.add_panel(todo_panel.clone(), window, cx);
                 let mut entries = vec![
                     docks::DockEntry { handle: Arc::new(project_panel), title: Rc::new(|_| "Project".into()) },
                     docks::DockEntry { handle: Arc::new(open_editors), title: Rc::new(|_| "Open Editors".into()) },
@@ -561,6 +570,7 @@ pub(crate) fn add_panels_to_new_workspaces(cx: &mut App) {
                     docks::DockEntry { handle: Arc::new(threads_panel), title: Rc::new(|_| "Threads".into()) },
                     docks::DockEntry { handle: Arc::new(test_panel), title: Rc::new(|_| "Tests".into()) },
                     docks::DockEntry { handle: Arc::new(output_panel), title: Rc::new(|_| "Output".into()) },
+                    docks::DockEntry { handle: Arc::new(todo_panel), title: Rc::new(|_| "TODO".into()) },
                     docks::DockEntry { handle: Arc::new(git_panel), title: Rc::new(|_| "Git".into()) },
                     docks::DockEntry { handle: Arc::new(history_panel), title: Rc::new(|_| "History".into()) },
                 ];
@@ -650,6 +660,7 @@ mod tests {
         assert_eq!(action_for("secondary-=", "Workspace", cx).as_deref(), Some("forge::ZoomIn"));
         assert_eq!(action_for("secondary--", "Workspace", cx).as_deref(), Some("forge::ZoomOut"));
         assert_eq!(action_for("secondary-0", "Workspace", cx).as_deref(), Some("forge::ResetAllZoom"));
+        assert_eq!(action_for("secondary-t", "Workspace", cx).as_deref(), Some("forge::SearchEverywhere"));
         assert_eq!(action_for("secondary-shift-b", "Workspace", cx).as_deref(), Some("dotnet::Build"));
         if cfg!(target_os = "macos") {
             assert_eq!(action_for("cmd-h", "", cx).as_deref(), Some("forge::Hide"));

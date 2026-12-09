@@ -26,6 +26,7 @@ pub const BUILT_IN_PANELS: &[(&str, &str)] = &[
     ("Threads", "Threads"),
     ("Tests", "Tests"),
     ("Output", "Output"),
+    ("TODO", "TODO"),
     ("Git", "Git Changes"),
     ("History", "Git History"),
     ("Extensions", "Extensions"),

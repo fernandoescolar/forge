@@ -335,6 +335,8 @@ pub(crate) mod tests {
             forge_dotnet::init(cx);
             crate::menus::init(cx);
             crate::open_editors::init(cx);
+            crate::todo_panel::init(cx);
+            crate::search_everywhere::init(cx);
             crate::docks::init(cx);
             crate::docks::init_modes(cx);
             forge_tests::panel::init(cx);
