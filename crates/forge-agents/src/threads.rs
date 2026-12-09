@@ -1254,11 +1254,11 @@ impl ThreadView {
                     .when(self.follow_hidden && !self.context_visible(cx) && (self.follow.is_some() || self.thread.read(cx).location().is_some()), |el| {
                         el.child(Button::new("follow-open", "Follow agent").style(ButtonStyle::Subtle).size(ButtonSize::Compact).on_click(cx.listener(|this, _, window, cx| this.jump_to_agent(window, cx))))
                     })
-                    .child(agent)
-                    .children(self.render_context_toggle(cx))
                     .when(status == Status::Busy, |el| {
                         el.child(Button::new("thread-stop", "Stop").size(ButtonSize::Compact).start_icon(Icon::new(IconName::Stop).size(IconSize::XSmall)).on_click(cx.listener(|this, _, window, cx| this.cancel(&Cancel, window, cx))))
-                    }),
+                    })
+                    .child(agent)
+                    .children(self.render_context_toggle(cx)),
             )
             .into_any_element()
     }

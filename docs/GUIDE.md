@@ -93,7 +93,17 @@ This is a preview. Some of Forge's features don't work on a remote folder yet: c
 
 - **Calls:** Go › *Incoming Calls* (⌘K ⌘H) lists the functions that call the one at the cursor, and Go › *Outgoing Calls* the ones it calls; expand an entry to follow the chain, ⌘K ⌘H in the list switches direction, and Enter goes to the call. It works with any language server that offers call hierarchies (Roslyn does).
 - **Bookmarks:** mark lines to come back to them. Go › Bookmarks › *Toggle Bookmark* (⌘K ⌘K) adds one at the cursor's line or removes it (*Toggle Bookmark with Label…* names it), and the gutter shows it. ⌘K ⌘N and ⌘K ⌘⇧N go to the next and previous bookmark in the file. *Find Bookmark…* (⌘K ⌘⇧K) searches the project's bookmarks, with a preview, and *All Bookmarks* shows them as excerpts in one tab. Forge keeps them with the project. Turn the gutter marks off with `"gutter": { "bookmarks": false }`.
+- **Recent tabs:** Ctrl+Tab lists the pane's tabs, the last one you used first: keep Ctrl down and press Tab to move down the list (Shift to move up), and let go to switch. Go › *All Open Tabs…* lists the tabs of every pane, to search by name.
 - **Previews:** right-click a Markdown, SVG or table file (`.csv`, `.tsv`, `.jsonl`…) and choose *Open … Preview*, or press ⌘⇧V, to see it rendered: tables as a grid you can move around with the arrow keys and select in.
+
+## Local history
+
+Forge keeps earlier versions of the files you work on, apart from git: a copy of a file's text when you open it, each time you save it, and each time it is reloaded because something else changed it (an agent, a tool, switching branches). So there is something to go back to even for changes that were never committed.
+
+- **See what changed:** File › *Local History…* lists the versions of the file in the editor, newest first. Pick one and a tab opens next to the editor with what changed since then: the version's lines removed, the current ones added.
+- **Go back:** File › *Restore from Local History…* puts the version you pick back in the editor. It is an edit like any other: undo takes it back, and the file isn't saved until you save it.
+
+Forge keeps the last 50 versions of each file that differ from one another, in `history/` in its data folder. Files over 1 MB and those of a remote project aren't kept. The Local History page of the Settings tab turns it off or changes how many versions are kept.
 
 ## Panels and layout
 
@@ -107,6 +117,7 @@ Panels sit on the left, right and bottom of the window. Click a panel's button t
 - **Extension panels** live in *slots*. Drag a tab onto another slot to group them, within its slot to reorder, or to a window edge to give it a slot of its own. A new extension panel starts on the side its extension asks for.
 - **Debugging layout:** while a debug session runs, the panels are laid out the way you left them the last time you debugged, and when it ends they go back to how they were before. Whatever you open, close or resize while debugging is what the next session gets. Turn it off on the Layout page of the Settings tab.
 - **Focus mode:** View › *Focus Mode* (⌘K F) closes the docks, hides the panel buttons and centres the editor. Run it again to get everything back. Starting a debug session leaves focus mode.
+- **Notifications:** the ones that show in the corner of the window are also kept in a list until Forge quits. The bell in the status bar counts those that arrived since you last looked; click it, or use View › *Notifications…*, to see them, newest first. Picking one copies its text.
 - **Start over:** View › *Reset Layout* shows every hidden panel again, puts the buttons back in their first order, separates the panels shown together and forgets the debugging layout. It doesn't move panels back to their first side.
 
 Forge remembers the layout: where each panel is, which ones are hidden and open, and their sizes for each project.
@@ -115,7 +126,7 @@ Forge remembers the layout: where each panel is, which ones are hidden and open,
 
 ## Settings
 
-**Forge › Settings…** (⌘,; on Linux and Windows, File › Preferences › Settings…) opens the Settings tab: every setting, in sections (Appearance, Editor, Workspace, Files, Languages, Terminal, Git, Debugging, Layout, Agents, .NET, Commits, and one per extension that has settings), with a search box. Changes save as you make them; a dot marks what differs from the default, and the arrow next to it resets it. Lists and maps open the file at the right place.
+**Forge › Settings…** (⌘,; on Linux and Windows, File › Preferences › Settings…) opens the Settings tab: every setting, in sections (Appearance, Editor, Workspace, Files, Languages, Terminal, Git, Debugging, Layout, Local History, Agents, .NET, Commits, and one per extension that has settings), with a search box. Changes save as you make them; a dot marks what differs from the default, and the arrow next to it resets it. Lists and maps open the file at the right place.
 
 **Key bindings.** **Forge › Key Bindings…** (⌘K ⌘S; on Linux and Windows, File › Preferences › Key Bindings…) opens a tab with every command and its keys. Search by name or by pressing the keys; double-click a row (or Enter) to change its keys or the context where they apply; right-click to remove a binding or copy its command; the filter shows conflicts. What you change goes to your `keymap.json`, which *Edit in JSON* opens.
 
@@ -134,6 +145,7 @@ The settings are stored in files in `~/Library/Application Support/Forge/config`
 | `dotnet.json` | Solution Explorer and NuGet options |
 | `git.json` | Commit options: signing off |
 | `layout.json` | Layout options: the debugging layout |
+| `history.json` | Local history: whether versions are kept, and how many |
 | `extensions.json` | Extension settings |
 | `AGENTS.md` | Your instructions for agents, in every project (see [Agents](#agents)) |
 

@@ -50,6 +50,7 @@ pub struct LayoutModes {
 }
 
 impl LayoutModes {
+    #[cfg(test)]
     pub fn mode(&self) -> Mode {
         self.mode
     }

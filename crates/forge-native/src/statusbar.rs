@@ -19,6 +19,7 @@ pub fn install(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<
     // Size and dimensions of the open image.
     let image_info = cx.new(|_| image_viewer::ImageInfo::new(workspace));
     let remote = cx.new(|cx| RemoteHost::new(workspace, cx));
+    let notifications = cx.new(crate::notification_center::NotificationBell::new);
     workspace.status_bar().update(cx, |bar, cx| {
         bar.add_left_item(diagnostics, window, cx);
         bar.add_left_item(servers, window, cx);
@@ -27,6 +28,7 @@ pub fn install(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<
         bar.add_left_item(conflicts, window, cx);
         bar.add_left_item(pull_request, window, cx);
         // Right items are drawn from the edge in: the first one added is the rightmost.
+        bar.add_right_item(notifications, window, cx);
         bar.add_right_item(remote, window, cx);
         bar.add_right_item(image_info, window, cx);
         bar.add_right_item(cursor, window, cx);

@@ -84,6 +84,7 @@ search = { path = "../../vendor/zed/crates/search" }
 session = { path = "../../vendor/zed/crates/session" }
 settings = { path = "../../vendor/zed/crates/settings" }
 svg_preview = { path = "../../vendor/zed/crates/svg_preview" }
+tab_switcher = { path = "../../vendor/zed/crates/tab_switcher" }
 terminal_view = { path = "../../vendor/zed/crates/terminal_view" }
 theme = { path = "../../vendor/zed/crates/theme" }
 theme_settings = { path = "../../vendor/zed/crates/theme_settings" }

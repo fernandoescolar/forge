@@ -1,0 +1,29 @@
+diff --git a/crates/workspace/src/notifications.rs b/crates/workspace/src/notifications.rs
+index 2ffd50d1..6fb9f4d6 100644
+--- a/crates/workspace/src/notifications.rs
++++ b/crates/workspace/src/notifications.rs
+@@ -704,12 +704,24 @@ pub mod simple_message_notification {
+ 
+     impl FluentBuilder for MessageNotification {}
+ 
++    /// Told the text of every message notification when it is created, so that the
++    /// application can keep a log of them.
++    pub struct MessageNotificationObserver(pub Arc<dyn Fn(&SharedString, &mut App) + Send + Sync>);
++
++    impl gpui::Global for MessageNotificationObserver {}
++
+     impl MessageNotification {
+         pub fn new<S>(message: S, cx: &mut App) -> MessageNotification
+         where
+             S: Into<SharedString>,
+         {
+             let message = message.into();
++            if let Some(observer) = cx
++                .try_global::<MessageNotificationObserver>()
++                .map(|observer| observer.0.clone())
++            {
++                observer(&message, cx);
++            }
+             Self::new_from_builder(cx, move |_, _| {
+                 Label::new(message.clone()).into_any_element()
+             })

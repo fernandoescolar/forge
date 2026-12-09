@@ -563,6 +563,8 @@ fn mac_file_menu(state: &MenuState) -> Menu {
         MenuItem::action("Save As…", workspace::SaveAs),
         MenuItem::action("Save All", workspace::SaveAll { save_intent: None }),
         MenuItem::action("Revert to Saved", RevertFile),
+        MenuItem::action("Local History…", crate::local_history::ShowLocalHistory),
+        MenuItem::action("Restore from Local History…", crate::local_history::RestoreFromLocalHistory),
     ])
 }
 
@@ -581,6 +583,8 @@ fn other_file_menu(platform: MenuPlatform, state: &MenuState) -> Menu {
         MenuItem::action("Save As…", workspace::SaveAs),
         MenuItem::action("Save All", workspace::SaveAll { save_intent: None }),
         MenuItem::action("Revert File", RevertFile),
+        MenuItem::action("Local History…", crate::local_history::ShowLocalHistory),
+        MenuItem::action("Restore from Local History…", crate::local_history::RestoreFromLocalHistory),
         MenuItem::separator(),
         MenuItem::action("Close Editor", workspace::CloseActiveItem { save_intent: None, close_pinned: true }),
         MenuItem::action("Close All Editors", workspace::CloseAllItemsAndPanes::default()),
@@ -789,6 +793,7 @@ fn mac_view_menu(state: &MenuState, panels: MenuItem) -> Menu {
         MenuItem::separator(),
         panels,
         MenuItem::action("Show or Hide Panels…", crate::docks::ShowOrHidePanels),
+        MenuItem::action("Notifications…", crate::notification_center::ShowNotifications),
         MenuItem::action(show_or_hide(state.left_dock, "Left Sidebar"), workspace::ToggleLeftDock),
         MenuItem::action(show_or_hide(state.right_dock, "Right Sidebar"), workspace::ToggleRightDock),
         MenuItem::action(show_or_hide(state.bottom_dock, "Bottom Panel"), workspace::ToggleBottomDock),
@@ -834,6 +839,7 @@ fn other_view_menu(state: &MenuState, panels: MenuItem) -> Menu {
         MenuItem::separator(),
         panels,
         MenuItem::action("Show or Hide Panels…", crate::docks::ShowOrHidePanels),
+        MenuItem::action("Notifications…", crate::notification_center::ShowNotifications),
         MenuItem::submenu(Menu::new("Layout").items(layout)),
         editor_options(),
         MenuItem::separator(),
@@ -859,6 +865,8 @@ fn go_menu() -> Menu {
         MenuItem::action("Go to File…", workspace::ToggleFileFinder::default()),
         MenuItem::action("Go to Symbol…", zed_actions::outline::ToggleOutline),
         MenuItem::action("Go to Line…", ed::ToggleGoToLine),
+        MenuItem::action("Recent Tabs…", tab_switcher::Toggle::default()),
+        MenuItem::action("All Open Tabs…", tab_switcher::ToggleAll),
         MenuItem::separator(),
         MenuItem::action("Go to Definition", ed::GoToDefinition::default()),
         MenuItem::action("Go to Declaration", ed::GoToDeclaration::default()),
@@ -1281,6 +1289,7 @@ mod tests {
             theme_selector::init(cx);
             diagnostics::init(cx);
             outline::init(cx);
+            tab_switcher::init(cx);
             call_hierarchy::init(cx);
             project_bookmarks::init(cx);
             keymap_editor::init(cx);
@@ -1302,6 +1311,10 @@ mod tests {
             crate::open_editors::init(cx);
             crate::docks::init(cx);
             crate::docks::init_modes(cx);
+            crate::notification_center::init(cx);
+            // Nothing kept from a test.
+            cx.set_global(crate::local_history::HistoryStore { root: std::env::temp_dir(), settings: Some((false, 1)) });
+            crate::local_history::init(cx);
             crate::settings_view::init(cx);
             forge_agents::commit_message::init(cx);
             forge_agents::context::init(cx);

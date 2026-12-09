@@ -13,7 +13,9 @@ mod branding;
 mod config_files;
 mod docks;
 mod external_changes;
+mod local_history;
 mod menus;
+mod notification_center;
 mod search_bars;
 mod settings_view;
 // Used on Linux and Windows; built on macOS too so its tests run there.
@@ -214,6 +216,7 @@ fn main() {
         theme_selector::init(cx);
         diagnostics::init(cx);
         outline::init(cx);
+        tab_switcher::init(cx);
         markdown_preview::init(cx);
         svg_preview::init(cx);
         tabular_data_preview::init(cx);
@@ -242,6 +245,8 @@ fn main() {
         debug_console::init(cx);
         docks::init(cx);
         docks::init_modes(cx);
+        notification_center::init(cx);
+        local_history::init(cx);
         settings_view::init(cx);
         external_changes::init(cx);
         titlebar::init(cx);
@@ -687,6 +692,7 @@ mod tests {
         assert_eq!(action_for("secondary-k secondary-k", "Editor mode=full extension=cs", cx).as_deref(), Some("editor::ToggleBookmark"));
         assert_eq!(action_for("secondary-k secondary-n", "Editor mode=full extension=cs", cx).as_deref(), Some("editor::GoToNextBookmark"));
         assert_eq!(action_for("secondary-k f", "Editor mode=full extension=cs", cx).as_deref(), Some("forge::ToggleFocusMode"));
+        assert_eq!(action_for("ctrl-tab", "Pane", cx).as_deref(), Some("tab_switcher::Toggle"));
     }
 
     #[test]

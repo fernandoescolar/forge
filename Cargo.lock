@@ -3934,6 +3934,7 @@ dependencies = [
  "session",
  "settings",
  "svg_preview",
+ "tab_switcher",
  "tabular_data_preview",
  "tempfile",
  "terminal_view",
@@ -11988,6 +11989,25 @@ dependencies = [
  "semver",
  "serde",
  "sysinfo 0.39.6",
+]
+
+[[package]]
+name = "tab_switcher"
+version = "0.1.0"
+dependencies = [
+ "collections",
+ "editor",
+ "fuzzy_nucleo",
+ "gpui",
+ "menu",
+ "picker",
+ "project",
+ "schemars",
+ "serde",
+ "settings",
+ "ui",
+ "util",
+ "workspace",
 ]
 
 [[package]]
