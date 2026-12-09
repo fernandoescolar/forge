@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use gpui::TaskExt as _;
 use gpui::{
-    Action, App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    Action, App, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _,
     Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, actions, div, px,
 };
 use gpui::prelude::FluentBuilder as _;
@@ -213,21 +213,9 @@ impl Render for OpenEditorsPanel {
                 ix += 1;
             }
         }
-        let header = h_flex()
-            .justify_between()
-            .px_2()
-            .py_1()
-            .border_b_1()
-            .border_color(colors.border)
-            .child(
-                h_flex()
-                    .gap_2()
-                    .min_w_0()
-                    .child(forge_ui::panel_grip("open-editors-grip", Arc::new(cx.entity()), "Open Editors", Some(IconName::FileTextOutlined)))
-                    .child(Label::new("Open Editors").weight(FontWeight::BOLD).single_line())
-                    .when(dirty > 0, |row| row.child(Label::new(format!("{dirty} unsaved")).size(LabelSize::XSmall).color(Color::Modified))),
-            )
-            .child(
+        let header = forge_ui::panel_header(forge_ui::panel_grip("open-editors-grip", Arc::new(cx.entity()), "Open Editors", Some(IconName::FileTextOutlined)), "Open Editors")
+            .when(dirty > 0, |header| header.meta(Label::new(format!("{dirty} unsaved")).size(LabelSize::XSmall).color(Color::Modified)))
+            .action(
                 h_flex()
                     .gap_0p5()
                     .child(

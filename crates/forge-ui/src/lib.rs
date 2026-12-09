@@ -159,6 +159,56 @@ pub fn panel_grip(id: &'static str, panel: Arc<dyn PanelHandle>, title: impl Int
         .on_drag(DraggedPanel { panel, title: title.into(), icon: drag_icon }, |d, _, _, cx| drag_preview(d.title.clone(), d.icon, cx))
 }
 
+/// The header of a Forge panel: its grip (see [`panel_grip`]) and title, things about it
+/// next to the title ([`PanelHeader::meta`]) and its buttons at the end
+/// ([`PanelHeader::action`]), with the same height and padding in every panel.
+#[derive(IntoElement)]
+pub struct PanelHeader {
+    grip: gpui::AnyElement,
+    title: SharedString,
+    meta: Vec<gpui::AnyElement>,
+    actions: Vec<gpui::AnyElement>,
+}
+
+pub fn panel_header(grip: impl IntoElement, title: impl Into<SharedString>) -> PanelHeader {
+    PanelHeader { grip: grip.into_any_element(), title: title.into(), meta: Vec::new(), actions: Vec::new() }
+}
+
+impl PanelHeader {
+    /// Shown after the title (a count, a branch, a picker).
+    pub fn meta(mut self, element: impl IntoElement) -> Self {
+        self.meta.push(element.into_any_element());
+        self
+    }
+
+    /// A button at the end of the header.
+    pub fn action(mut self, element: impl IntoElement) -> Self {
+        self.actions.push(element.into_any_element());
+        self
+    }
+}
+
+impl gpui::RenderOnce for PanelHeader {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        h_flex()
+            .justify_between()
+            .gap_2()
+            .px_2()
+            .py_1()
+            .border_b_1()
+            .border_color(cx.theme().colors().border)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .min_w_0()
+                    .child(self.grip)
+                    .child(Label::new(self.title).weight(gpui::FontWeight::BOLD).single_line())
+                    .children(self.meta),
+            )
+            .child(h_flex().flex_none().gap_0p5().children(self.actions))
+    }
+}
+
 /// A dock panel being dragged to another dock.
 #[derive(Clone)]
 pub struct DraggedPanel {

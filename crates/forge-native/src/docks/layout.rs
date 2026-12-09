@@ -38,6 +38,14 @@ impl HiddenPanels {
         cx.background_spawn(async move { kvp.write_kvp(HIDDEN_KEY.to_string(), value).await.ok() }).detach();
         cx.notify();
     }
+
+    /// Every panel shown again.
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        self.0.clear();
+        let kvp = db::kvp::KeyValueStore::global(cx);
+        cx.background_spawn(async move { kvp.delete_kvp(HIDDEN_KEY.to_string()).await.ok() }).detach();
+        cx.notify();
+    }
 }
 
 /// The order of the panel buttons (by `Panel::persistent_name`), for every window,
@@ -79,6 +87,14 @@ impl PanelOrder {
         let kvp = db::kvp::KeyValueStore::global(cx);
         let value = serde_json::to_string(&self.0).unwrap_or_default();
         cx.background_spawn(async move { kvp.write_kvp(ORDER_KEY.to_string(), value).await.ok() }).detach();
+        cx.notify();
+    }
+
+    /// Back to the order Forge adds the panels in.
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        self.0.clear();
+        let kvp = db::kvp::KeyValueStore::global(cx);
+        cx.background_spawn(async move { kvp.delete_kvp(ORDER_KEY.to_string()).await.ok() }).detach();
         cx.notify();
     }
 }
@@ -148,6 +164,19 @@ impl PanelGroups {
             None => self.0.push(vec![with.to_string(), name.to_string()]),
         }
         self.save(cx);
+    }
+
+    /// Every panel on its own again, at an even share.
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        self.0.clear();
+        self.1.clear();
+        let kvp = db::kvp::KeyValueStore::global(cx);
+        cx.background_spawn(async move {
+            kvp.delete_kvp(GROUPS_KEY.to_string()).await.ok();
+            kvp.delete_kvp(WEIGHTS_KEY.to_string()).await.ok();
+        })
+        .detach();
+        cx.notify();
     }
 
     /// Shows `name` on its own again.
@@ -239,4 +268,60 @@ pub(super) fn show_together(name: &'static str, with: Arc<dyn PanelHandle>, pane
             window.dispatch_action(action, cx);
         }
     });
+}
+
+/// Each dock: whether it is open, the panel it shows and that panel's size.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DockLayout(pub(crate) Vec<(DockPosition, bool, Option<String>, Option<workspace::dock::PanelSizeState>)>);
+
+/// A dock of a [`DockLayout`], as stored.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SavedDock {
+    position: String,
+    open: bool,
+    active: Option<String>,
+    size: Option<workspace::dock::PanelSizeState>,
+}
+
+impl DockLayout {
+    pub fn capture(workspace: &Workspace, cx: &App) -> Self {
+        let docks = [DockPosition::Left, DockPosition::Right, DockPosition::Bottom].map(|position| {
+            let dock = workspace.dock_at_position(position).read(cx);
+            let active = dock.active_panel();
+            let size = active.and_then(|panel| dock.stored_panel_size_state(panel.as_ref()));
+            (position, dock.is_open(), active.map(|panel| panel.persistent_name().to_string()), size)
+        });
+        Self(docks.into())
+    }
+
+    pub fn apply(&self, workspace: &mut Workspace, window: &mut Window, cx: &mut gpui::Context<Workspace>) {
+        for (position, open, active, size) in &self.0 {
+            let dock = workspace.dock_at_position(*position).clone();
+            dock.update(cx, |dock, cx| {
+                if let Some(ix) = active.as_deref().and_then(|name| dock.panel_index_for_persistent_name(name, cx)) {
+                    dock.activate_panel(ix, window, cx);
+                    if let (Some(size), Some(panel)) = (size, dock.active_panel().cloned()) {
+                        dock.set_panel_size_state(panel.as_ref(), *size, cx);
+                    }
+                }
+                dock.set_open(*open, window, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    pub fn to_json(&self) -> String {
+        let docks: Vec<SavedDock> = self
+            .0
+            .iter()
+            .map(|(position, open, active, size)| SavedDock { position: forge_ui::dock_position::encode(*position).into(), open: *open, active: active.clone(), size: *size })
+            .collect();
+        serde_json::to_string(&docks).unwrap_or_default()
+    }
+
+    pub fn from_json(json: &str) -> Option<Self> {
+        let docks: Vec<SavedDock> = serde_json::from_str(json).ok()?;
+        let docks = docks.into_iter().filter_map(|d| Some((forge_ui::dock_position::decode(&d.position)?, d.open, d.active, d.size))).collect();
+        Some(Self(docks))
+    }
 }

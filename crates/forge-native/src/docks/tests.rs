@@ -305,3 +305,111 @@ async fn dragging_a_dock_icon_moves_the_panel(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("forge-drop-left").is_none(), "drop zones are gone after the drop");
     drop(output);
 }
+
+/// A workspace with the Output panel in the bottom dock and Forge's docks installed.
+async fn workspace_with_output(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
+    cx.executor().allow_parking();
+    let params = cx.update(test_app_state);
+    cx.update(|cx| {
+        theme_settings::init(::theme::LoadThemes::JustBase, cx);
+        gpui_tokio::init(cx);
+        editor::init(cx);
+        forge_output::panel::init(cx);
+    });
+    let project = project::Project::test(params.fs.clone(), [], cx).await;
+    let window = cx.add_window(|window, cx| workspace::MultiWorkspace::test_new(project.clone(), window, cx));
+    let workspace = window.read_with(cx, |mw, _| mw.workspace().clone()).unwrap();
+    let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+    workspace.update_in(cx, |ws, window, cx| {
+        let panel = cx.new(|cx| forge_output::OutputPanel::new(ws, window, cx));
+        ws.add_panel(panel.clone(), window, cx);
+        let entries = vec![DockEntry { handle: Arc::new(panel), title: Rc::new(|_| "Output".into()) }];
+        install(ws, entries, None, window, cx);
+        ws.focus_panel::<forge_output::OutputPanel>(window, cx);
+    });
+    cx.run_until_parked();
+    (workspace, cx)
+}
+
+/// Lets the docks' layout settle (see `modes::SETTLE`).
+fn settle_docks(cx: &mut VisualTestContext) {
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+}
+
+/// Debugging gets its own layout: what is changed while debugging comes back with the next
+/// session, and the layout from before comes back when it ends, without what the session's
+/// start opened.
+#[gpui::test]
+async fn debugging_has_a_layout_of_its_own(cx: &mut TestAppContext) {
+    let (workspace, cx) = workspace_with_output(cx).await;
+    let modes = cx.update(|_, cx| modes_for(workspace.entity_id(), cx)).expect("modes installed");
+    let bottom_open = |cx: &mut VisualTestContext| workspace.read_with(cx, |ws, cx| ws.bottom_dock().read(cx).is_open());
+    let set_open = |open: bool, cx: &mut VisualTestContext| {
+        workspace.update_in(cx, |ws, window, cx| ws.bottom_dock().update(cx, |dock, cx| dock.set_open(open, window, cx)));
+        cx.run_until_parked();
+    };
+    let set_mode_to = |mode: Mode, cx: &mut VisualTestContext| {
+        workspace.update_in(cx, |ws, window, cx| set_mode(ws, &modes, mode, window, cx));
+        cx.run_until_parked();
+    };
+
+    // Editing with the bottom dock closed; the session's start opens it.
+    set_open(false, cx);
+    settle_docks(cx);
+    set_open(true, cx);
+    set_mode_to(Mode::Debug, cx);
+    assert!(bottom_open(cx), "the first session keeps what it opened");
+    // While debugging the user closes it, then the session ends.
+    set_open(false, cx);
+    settle_docks(cx);
+    set_open(true, cx);
+    settle_docks(cx);
+    set_mode_to(Mode::Edit, cx);
+    assert!(!bottom_open(cx), "back to the layout from before the session");
+    // The next session: the debugging layout as it was left (open).
+    set_mode_to(Mode::Debug, cx);
+    assert!(bottom_open(cx), "the layout the last session ended with");
+    set_mode_to(Mode::Edit, cx);
+    assert!(!bottom_open(cx));
+    assert_eq!(modes.read_with(cx, |m, _| m.mode()), Mode::Edit);
+}
+
+/// Focus mode closes the docks, hides the buttons and centres the editor; leaving it puts
+/// all of that back.
+#[gpui::test]
+async fn focus_mode_hides_and_restores_the_docks(cx: &mut TestAppContext) {
+    let (workspace, cx) = workspace_with_output(cx).await;
+    settle_docks(cx);
+    let state = |cx: &mut VisualTestContext| workspace.read_with(cx, |ws, cx| (ws.bottom_dock().read(cx).is_open(), ws.centered_layout));
+    assert_eq!(state(cx), (true, false));
+    assert!(cx.debug_bounds("forge-dock-button-ForgeOutputPanel").is_some());
+
+    workspace.update_in(cx, |ws, window, cx| toggle_focus_mode(ws, window, cx));
+    cx.run_until_parked();
+    assert_eq!(state(cx), (false, true), "docks closed, editor centred");
+    assert!(cx.debug_bounds("forge-dock-button-ForgeOutputPanel").is_none(), "no panel buttons");
+
+    workspace.update_in(cx, |ws, window, cx| toggle_focus_mode(ws, window, cx));
+    cx.run_until_parked();
+    assert_eq!(state(cx), (true, false), "as before");
+    assert!(cx.debug_bounds("forge-dock-button-ForgeOutputPanel").is_some());
+}
+
+/// Reset Layout shows hidden panels again and forgets their order and groups.
+#[gpui::test]
+async fn reset_layout_forgets_what_was_arranged(cx: &mut TestAppContext) {
+    let (workspace, cx) = workspace_with_output(cx).await;
+    cx.update(|_, cx| {
+        HiddenPanels::global(cx).update(cx, |h, cx| h.set_hidden("ForgeOutputPanel", true, cx));
+        PanelOrder::global(cx).update(cx, |o, cx| o.place("ForgeOutputPanel", None, vec!["Other".into()], cx));
+        PanelGroups::global(cx).update(cx, |g, cx| g.join("ForgeOutputPanel", "Other", cx));
+    });
+    workspace.update_in(cx, |ws, window, cx| reset_layout(ws, window, cx));
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        assert!(!HiddenPanels::global(cx).read(cx).is_hidden("ForgeOutputPanel"));
+        assert!(PanelOrder::global(cx).read(cx).0.is_empty());
+        assert!(PanelGroups::global(cx).read(cx).groups().is_empty());
+    });
+}

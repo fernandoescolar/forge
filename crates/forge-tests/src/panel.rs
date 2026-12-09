@@ -14,7 +14,7 @@ use forge_languages::active_build::ActiveBuild;
 use gpui::TaskExt as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Action, AnyElement, App, AppContext as _, AsyncWindowContext, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
+    Action, AnyElement, App, AppContext as _, AsyncWindowContext, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, ScrollHandle,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, UniformListScrollHandle, WeakEntity, Window, actions, div, px,
     uniform_list,
@@ -853,7 +853,7 @@ impl TestPanel {
             .id(gpui::ElementId::Name(id.into()))
             .group(group.clone())
             .w_full()
-            .h(px(24.))
+            .h(ui::rems_from_px(24_f32))
             .pl(px(8. + depth as f32 * 14.))
             .pr_1()
             .gap_1()
@@ -1269,17 +1269,10 @@ impl Render for TestPanel {
         let has_failed = failed > 0;
         let coverage_percent = self.coverage.as_ref().filter(|_| !running).and_then(|c| c.percent(None));
 
-        let header = h_flex()
-            .justify_between()
-            .px_2()
-            .py_1p5()
-            .border_b_1()
-            .border_color(colors.border)
-            .child(
+        let header = forge_ui::panel_header(forge_ui::panel_grip("tests-panel-grip", Arc::new(cx.entity()), "Tests", Some(PANEL_ICON)), "Tests")
+            .meta(
                 h_flex()
                     .gap_2()
-                    .child(forge_ui::panel_grip("tests-panel-grip", Arc::new(cx.entity()), "Tests", Some(PANEL_ICON)))
-                    .child(Label::new("Tests").weight(FontWeight::BOLD))
                     .when(passed + failed > 0, |row| {
                         row.child(Label::new(format!("{passed} passed")).size(LabelSize::XSmall).color(Color::Success))
                             .when(has_failed, |row| row.child(Label::new(format!("{failed} failed")).size(LabelSize::XSmall).color(Color::Error)))
@@ -1296,7 +1289,7 @@ impl Render for TestPanel {
                         )
                     }),
             )
-            .child(
+            .action(
                 h_flex()
                     .gap_0p5()
                     .children(self.render_settings_picker(cx))

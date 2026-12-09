@@ -886,23 +886,10 @@ impl SolutionExplorer {
     }
 
     fn render_header(&self, cx: &mut Context<Self>) -> impl gpui::IntoElement {
-        let colors = cx.theme().colors();
         let model = self.model.read(cx);
         let loading = model.loading;
-        h_flex()
-            .justify_between()
-            .px_2()
-            .py_1p5()
-            .border_b_1()
-            .border_color(colors.border)
-            .child(
-                h_flex()
-                    .gap_2()
-                    .min_w_0()
-                    .child(forge_ui::panel_grip("solution-explorer-grip", Arc::new(cx.entity()), "Solution", Some(PANEL_ICON)))
-                    .child(Label::new("Solution Explorer").weight(FontWeight::BOLD).single_line()),
-            )
-            .child(
+        forge_ui::panel_header(forge_ui::panel_grip("solution-explorer-grip", Arc::new(cx.entity()), "Solution", Some(PANEL_ICON)), "Solution Explorer")
+            .action(
                 h_flex()
                     .gap_0p5()
                     .child(

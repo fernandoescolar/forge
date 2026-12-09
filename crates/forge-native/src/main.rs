@@ -241,6 +241,7 @@ fn main() {
         open_editors::init(cx);
         debug_console::init(cx);
         docks::init(cx);
+        docks::init_modes(cx);
         settings_view::init(cx);
         external_changes::init(cx);
         titlebar::init(cx);
@@ -508,6 +509,8 @@ fn bind_forge_keys(cx: &mut App) {
             forge_ui::key_binding("secondary-k secondary-shift-k", project_bookmarks::ToggleProjectBookmarks, Some("Workspace"), cx),
         ]);
     }
+    // Focus mode, after VS Code's Zen Mode (Zed has ⌘K Z for soft wrap).
+    cx.bind_keys([forge_ui::key_binding("secondary-k f", docks::ToggleFocusMode, Some("Workspace"), cx)]);
 }
 
 /// Mirrors Zed's `initialize_panels`, restricted to the panels Forge ships.
@@ -661,7 +664,8 @@ mod tests {
                 let keymap = cx.key_bindings();
                 let keymap = keymap.borrow();
                 let stack = [gpui::KeyContext::parse("Workspace").unwrap(), gpui::KeyContext::parse(context).unwrap()];
-                let (bindings, _) = keymap.bindings_for_input(&[gpui::Keystroke::parse_with_os(keys, cx.platform_info().os).unwrap()], &stack);
+                let input: Vec<gpui::Keystroke> = keys.split(' ').map(|k| gpui::Keystroke::parse_with_os(k, cx.platform_info().os).unwrap()).collect();
+                let (bindings, _) = keymap.bindings_for_input(&input, &stack);
                 bindings.first().map(|b| b.action().name().to_string())
             })
         };
@@ -680,6 +684,9 @@ mod tests {
         assert_eq!(action_for("secondary-enter", "Editor mode=full extension=http", cx).as_deref(), Some("http::SendRequest"));
         assert_eq!(action_for("secondary-enter", "Editor mode=full extension=csproj", cx).as_deref(), Some("dotnet::ChangePackageVersion"));
         assert_ne!(action_for("secondary-enter", "Editor mode=single_line", cx).as_deref(), Some("editor::ToggleCodeActions"), "not in single-line inputs");
+        assert_eq!(action_for("secondary-k secondary-k", "Editor mode=full extension=cs", cx).as_deref(), Some("editor::ToggleBookmark"));
+        assert_eq!(action_for("secondary-k secondary-n", "Editor mode=full extension=cs", cx).as_deref(), Some("editor::GoToNextBookmark"));
+        assert_eq!(action_for("secondary-k f", "Editor mode=full extension=cs", cx).as_deref(), Some("forge::ToggleFocusMode"));
     }
 
     #[test]

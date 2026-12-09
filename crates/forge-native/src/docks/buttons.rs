@@ -67,6 +67,8 @@ pub struct DockButtons {
     extension_host: Option<Entity<ExtensionHost>>,
     /// Where the panel being dragged over this strip would land.
     drop_hint: Option<DropHint>,
+    /// In focus mode the strips are hidden.
+    modes: Entity<LayoutModes>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -78,6 +80,7 @@ impl DockButtons {
         workspace: WeakEntity<Workspace>,
         docks: &[Entity<workspace::dock::Dock>; 3],
         extension_host: Option<Entity<ExtensionHost>>,
+        modes: Entity<LayoutModes>,
         cx: &mut Context<Self>,
     ) -> Self {
         // Panels move between docks, so watch all of them (and extension tabs, which
@@ -92,7 +95,8 @@ impl DockButtons {
         if let Some(host) = &extension_host {
             subscriptions.push(cx.observe(host, |_, _, cx| cx.notify()));
         }
-        Self { position, draws_drop_zones, registry, workspace, extension_host, drop_hint: None, _subscriptions: subscriptions }
+        subscriptions.push(cx.observe(&modes, |_, _, cx| cx.notify()));
+        Self { position, draws_drop_zones, registry, workspace, extension_host, drop_hint: None, modes, _subscriptions: subscriptions }
     }
 
     pub(super) fn button(&self, ix: usize, handle: Arc<dyn PanelHandle>, title: SharedString, window: &Window, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
@@ -273,10 +277,12 @@ impl DockButtons {
                     }
                 })
         };
-        let top = 44.0;
-        let bottom_bar = 32.0;
+        // In rems, like the bars they keep clear of (they grow with the interface).
+        let rem = f32::from(window.rem_size()) / 16.0;
+        let top = 44.0 * rem;
+        let bottom_bar = 32.0 * rem;
         // Clear of the button strips along the edges: dropping on a button groups panels.
-        let strip = 44.0;
+        let strip = 44.0 * rem;
         let side_w = (w * 0.18).clamp(120.0, 260.0);
         let bottom_h = (h * 0.2).clamp(90.0, 200.0);
         let overlay = div()
@@ -303,6 +309,9 @@ impl DockButtons {
 
 impl Render for DockButtons {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.modes.read(cx).in_focus() {
+            return h_flex();
+        }
         // Registry indexes keep the buttons' element ids stable when they are reordered.
         let mut entries: Vec<(usize, Arc<dyn PanelHandle>, Rc<dyn Fn(&App) -> SharedString>)> =
             self.registry.read(cx).entries.iter().enumerate().map(|(ix, e)| (ix, e.handle.clone(), e.title.clone())).collect();

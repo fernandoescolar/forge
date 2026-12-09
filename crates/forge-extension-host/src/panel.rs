@@ -287,7 +287,7 @@ impl ExtensionSlotView {
             div()
                 .id("ext-tab-end")
                 .flex_1()
-                .h(px(22.))
+                .h(ui::rems_from_px(22_f32))
                 .drag_over::<DraggedExtensionTab>(move |style, _, _, _| style.bg(accent))
                 .on_drop(move |d: &DraggedExtensionTab, _, cx| {
                     forge_ui::end_drag(cx);

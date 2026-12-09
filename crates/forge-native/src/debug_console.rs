@@ -7,11 +7,11 @@ use std::{collections::HashMap, sync::Arc};
 use debugger_ui::debugger_panel::DebugPanel;
 use project::debugger::session::Session;
 use gpui::{
-    Action, App, Context, Entity, EntityId, EventEmitter, FocusHandle, Focusable, FontWeight, IntoElement, ParentElement as _, Pixels, Render, Styled as _,
+    Action, App, Context, Entity, EntityId, EventEmitter, FocusHandle, Focusable, IntoElement, ParentElement as _, Pixels, Render, Styled as _,
     Subscription, WeakEntity, Window, actions, div, px,
 };
 use theme::ActiveTheme as _;
-use ui::{Color, IconName, InteractiveElement as _, Label, LabelCommon as _, LabelSize, h_flex, v_flex};
+use ui::{Color, IconName, InteractiveElement as _, Label, LabelCommon as _, LabelSize, v_flex};
 use workspace::{
     Workspace,
     dock::{DockPosition, Panel, PanelEvent},
@@ -97,14 +97,7 @@ impl Render for DebugConsolePanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors().clone();
         let console = self.debug_panel.read(cx).active_console(cx);
-        let header = h_flex()
-            .gap_2()
-            .px_2()
-            .py_1()
-            .border_b_1()
-            .border_color(colors.border)
-            .child(forge_ui::panel_grip("debug-console-grip", Arc::new(cx.entity()), "Debug Console", Some(IconName::Terminal)))
-            .child(Label::new("Debug Console").weight(FontWeight::BOLD).single_line());
+        let header = forge_ui::panel_header(forge_ui::panel_grip("debug-console-grip", Arc::new(cx.entity()), "Debug Console", Some(IconName::Terminal)), "Debug Console");
         let body = match console {
             Some(console) => div().flex_1().min_h_0().size_full().child(console),
             None => div()

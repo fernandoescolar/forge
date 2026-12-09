@@ -65,7 +65,7 @@ pub fn open(workspace: &mut Workspace, page: Option<&str>, window: &mut Window, 
 /// doesn't have are skipped; the rest of the schema, minus [`HIDDEN`], goes to Advanced.
 const CORE_PAGES: &[(&str, &str, &[&str])] = &[
     ("appearance", "Appearance", &[
-        "theme", "icon_theme", "ui_font_family", "ui_font_size", "ui_font_weight", "buffer_font_family", "buffer_font_size", "buffer_font_weight",
+        "theme", "icon_theme", "ui_font_family", "ui_font_size", "unstable.ui_density", "ui_font_weight", "buffer_font_family", "buffer_font_size", "buffer_font_weight",
         "buffer_line_height", "cursor_shape", "cursor_blink", "current_line_highlight", "selection_highlight", "rounded_selection", "show_whitespaces",
         "indent_guides", "show_wrap_guides", "wrap_guides", "colorize_brackets", "unnecessary_code_fade", "minimum_contrast_for_highlights", "text_rendering_mode",
         "reduce_motion",
@@ -111,7 +111,7 @@ const HIDDEN: &[&str] = &[
     "feature_flags", "dev", "nightly", "preview", "stable", "macos", "linux", "windows", "profiles", "ssh_connections", "wsl_connections",
     "dev_container_connections", "read_ssh_config", "use_podman", "dev_container_use_buildkit", "jupyter", "repl", "journal", "session", "instrumentation",
     "auto_install_extensions", "auto_update_extensions", "granted_extension_capabilities", "experimental.theme_overrides", "theme_overrides",
-    "unstable.ui_density", "log", "proxy", "cli_default_open_behavior", "default_open_behavior", "on_new_window", "accessible_mode", "fullscreen_mode",
+    "log", "proxy", "cli_default_open_behavior", "default_open_behavior", "on_new_window", "accessible_mode", "fullscreen_mode",
     "window_decorations", "modeline_lines", "git_commit_buffer_font_size", "line_indicator_format", "ui_font_fallbacks",
     "ui_font_features", "buffer_font_fallbacks", "buffer_font_features", "command_aliases", "whitespace_map", "cursor_animation", "completion_menu_scrollbar",
     "completion_detail_alignment", "completion_menu_item_kind", "minimum_split_diff_width", "lsp_highlight_debounce", "go_to_definition_scroll_strategy",
@@ -157,6 +157,16 @@ fn register_core_pages(cx: &mut App) {
                     "dark": { "enum": theme_names, "title": "Dark theme" },
                     "light": { "enum": theme_names, "title": "Light theme" },
                 }
+            }),
+        );
+        // Zed marks it unstable; Forge's own views follow it.
+        properties.insert(
+            "unstable.ui_density".into(),
+            json!({
+                "title": "Density",
+                "description": "How much room the interface leaves around buttons, rows and bars.",
+                "enum": ["compact", "default", "comfortable"],
+                "enumDescriptions": ["Compact", "Default", "Comfortable"],
             }),
         );
         properties.insert(

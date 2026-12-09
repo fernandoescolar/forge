@@ -5,10 +5,8 @@
 
 use gpui::TaskExt as _;
 use gpui::{App, Global, PathPromptOptions, Window, WindowHandle};
-use workspace::{
-    AppState, MultiWorkspace, OpenMode, OpenOptions, Workspace,
-    dock::{DockPosition, PanelSizeState},
-};
+use crate::docks::DockLayout;
+use workspace::{AppState, MultiWorkspace, OpenMode, OpenOptions, Workspace};
 
 pub fn init(cx: &mut App) {
     // Zed opens a window before asking when no window shows a project, and adds what is
@@ -119,38 +117,6 @@ pub fn apply_pending_layout(workspace: &mut Workspace, window: &mut Window, cx: 
     let Some(layout) = cx.try_global::<PendingLayout>().and_then(|p| p.0.clone()) else { return };
     cx.set_global(PendingLayout(None));
     layout.apply(workspace, window, cx);
-}
-
-/// Each dock: whether it is open, the panel it shows and that panel's size.
-#[derive(Clone, Debug, PartialEq)]
-pub struct DockLayout(Vec<(DockPosition, bool, Option<String>, Option<PanelSizeState>)>);
-
-impl DockLayout {
-    pub fn capture(workspace: &Workspace, cx: &App) -> Self {
-        let docks = [DockPosition::Left, DockPosition::Right, DockPosition::Bottom].map(|position| {
-            let dock = workspace.dock_at_position(position).read(cx);
-            let active = dock.active_panel();
-            let size = active.and_then(|panel| dock.stored_panel_size_state(panel.as_ref()));
-            (position, dock.is_open(), active.map(|panel| panel.persistent_name().to_string()), size)
-        });
-        Self(docks.into())
-    }
-
-    pub fn apply(&self, workspace: &mut Workspace, window: &mut Window, cx: &mut gpui::Context<Workspace>) {
-        for (position, open, active, size) in &self.0 {
-            let dock = workspace.dock_at_position(*position).clone();
-            dock.update(cx, |dock, cx| {
-                if let Some(ix) = active.as_deref().and_then(|name| dock.panel_index_for_persistent_name(name, cx)) {
-                    dock.activate_panel(ix, window, cx);
-                    if let (Some(size), Some(panel)) = (size, dock.active_panel().cloned()) {
-                        dock.set_panel_size_state(panel.as_ref(), *size, cx);
-                    }
-                }
-                dock.set_open(*open, window, cx);
-            });
-        }
-        cx.notify();
-    }
 }
 
 #[cfg(test)]

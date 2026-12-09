@@ -119,11 +119,12 @@ pub fn install(workspace: &mut Workspace, entries: Vec<DockEntry>, extension_hos
     })
     .detach();
     let weak = workspace.weak_handle();
+    let modes = install_modes(workspace, window, cx);
     let docks = [workspace.left_dock().clone(), workspace.bottom_dock().clone(), workspace.right_dock().clone()];
     let make = |position: DockPosition, draws_drop_zones: bool, cx: &mut Context<Workspace>| {
         let registry = registry.clone();
-        let (weak, docks, host) = (weak.clone(), docks.clone(), extension_host.clone());
-        cx.new(move |cx| DockButtons::new(position, draws_drop_zones, registry, weak, &docks, host, cx))
+        let (weak, docks, host, modes) = (weak.clone(), docks.clone(), extension_host.clone(), modes.clone());
+        cx.new(move |cx| DockButtons::new(position, draws_drop_zones, registry, weak, &docks, host, modes, cx))
     };
     let left = make(DockPosition::Left, true, cx);
     let bottom = make(DockPosition::Bottom, false, cx);
@@ -134,6 +135,19 @@ pub fn install(workspace: &mut Workspace, entries: Vec<DockEntry>, extension_hos
     });
     workspace.set_edge_item(DockPosition::Left, Some(left.into()), cx);
     workspace.set_edge_item(DockPosition::Right, Some(right.into()), cx);
+    // A new extension panel's slot goes to the side the extension asked for.
+    if let Some(host) = &extension_host {
+        let registry = registry.clone();
+        cx.subscribe_in(host, window, move |_, _, event, window, cx| {
+            let forge_extension_host::host::HostEvent::Placed { slot, position } = event else { return };
+            let Some(key) = SLOT_KEYS.get(*slot) else { return };
+            let handle = registry.read(cx).entries.iter().find(|e| e.handle.persistent_name() == *key).map(|e| e.handle.clone());
+            if let Some(handle) = handle.filter(|h| h.position(window, cx) != *position && h.position_is_valid(*position, cx)) {
+                handle.set_position(*position, window, cx);
+            }
+        })
+        .detach();
+    }
 
     // Panel groups follow their setting and the panels' moves between docks.
     apply_groups(workspace, &registry, window, cx);

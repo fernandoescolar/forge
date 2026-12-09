@@ -336,6 +336,7 @@ pub(crate) mod tests {
             crate::menus::init(cx);
             crate::open_editors::init(cx);
             crate::docks::init(cx);
+            crate::docks::init_modes(cx);
             forge_tests::panel::init(cx);
             forge_run::init(cx);
             forge_output::init(cx);

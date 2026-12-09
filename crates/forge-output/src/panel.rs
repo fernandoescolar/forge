@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use editor::{Editor, actions::MoveToEnd};
 use gpui::{
-    Action, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement as _, IntoElement,
+    Action, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
     ParentElement as _, Pixels, Render, SharedString, Styled as _, Subscription, Task, Window, actions, div, px,
 };
 use language::LanguageServerId;
@@ -278,20 +278,9 @@ impl Render for OutputPanel {
                 }))
             });
 
-        let header = h_flex()
-            .justify_between()
-            .px_2()
-            .py_1()
-            .border_b_1()
-            .border_color(colors.border)
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(forge_ui::panel_grip("output-panel-grip", Arc::new(cx.entity()), "Output", Some(IconName::ListTree)))
-                    .child(Label::new("Output").weight(FontWeight::BOLD))
-                    .child(picker),
-            )
-            .child(
+        let header = forge_ui::panel_header(forge_ui::panel_grip("output-panel-grip", Arc::new(cx.entity()), "Output", Some(IconName::ListTree)), "Output")
+            .meta(picker)
+            .action(
                 h_flex()
                     .gap_0p5()
                     .child(

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use gpui::TaskExt as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Action, AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    Action, AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _,
     Pixels, Render, ScrollHandle, StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, actions, div, px,
 };
 use project::Project;
@@ -371,20 +371,8 @@ impl Render for ThreadsPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors().clone();
         let error = self.settings.read(cx).error().map(str::to_string);
-        let header = h_flex()
-            .justify_between()
-            .gap_2()
-            .px_2()
-            .py_1p5()
-            .border_b_1()
-            .border_color(colors.border)
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(forge_ui::panel_grip("threads-panel-grip", Arc::new(cx.entity()), "Threads", Some(IconName::ZedAgent)))
-                    .child(Label::new("Threads").weight(FontWeight::BOLD)),
-            )
-            .child(self.render_new(cx));
+        let header = forge_ui::panel_header(forge_ui::panel_grip("threads-panel-grip", Arc::new(cx.entity()), "Threads", Some(IconName::ZedAgent)), "Threads")
+            .action(self.render_new(cx));
         let body = div()
             .id("threads-list")
             .flex_1()

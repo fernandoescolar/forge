@@ -33,7 +33,9 @@ pub use forge_extension_host::panel::DockEntry;
 mod layout;
 mod registry;
 mod buttons;
+mod modes;
 pub(crate) use layout::*;
+pub(crate) use modes::*;
 pub(crate) use registry::*;
 pub(crate) use buttons::*;
 

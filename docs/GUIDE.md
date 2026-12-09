@@ -104,7 +104,10 @@ Panels sit on the left, right and bottom of the window. Click a panel's button t
 - **The menus:** each platform has the menus its apps have. On macOS, the Forge menu holds settings and updates, Code the refactorings and Window the open windows. On Linux and Windows, File holds preferences and Quit (Exit), Edit everything about text and selections, and Help updates and About; there the menus are in the title bar, and fold into one button when the window is narrow. Alt+letter (the underlined one) or F10 opens them, the arrow keys move between them, and what can't be done right now is dimmed. File › *Open Recent* lists the last projects; the same are in the Dock's menu on macOS and the Jump List on Windows. The .NET items show when a solution is open.
 - **Find a panel:** View › Panels lists every panel, Forge's and the extensions', by name.
 - **Hide panels you don't use:** right-click a button › *Hide from the Sidebar*, or use View › *Show or Hide Panels…* to pick them from a list. For example, hide the Solution Explorer when you work with Go. Pick a panel again to bring it back.
-- **Extension panels** live in *slots*. Drag a tab onto another slot to group them, within its slot to reorder, or to a window edge to give it a slot of its own.
+- **Extension panels** live in *slots*. Drag a tab onto another slot to group them, within its slot to reorder, or to a window edge to give it a slot of its own. A new extension panel starts on the side its extension asks for.
+- **Debugging layout:** while a debug session runs, the panels are laid out the way you left them the last time you debugged, and when it ends they go back to how they were before. Whatever you open, close or resize while debugging is what the next session gets. Turn it off on the Layout page of the Settings tab.
+- **Focus mode:** View › *Focus Mode* (⌘K F) closes the docks, hides the panel buttons and centres the editor. Run it again to get everything back. Starting a debug session leaves focus mode.
+- **Start over:** View › *Reset Layout* shows every hidden panel again, puts the buttons back in their first order, separates the panels shown together and forgets the debugging layout. It doesn't move panels back to their first side.
 
 Forge remembers the layout: where each panel is, which ones are hidden and open, and their sizes for each project.
 
@@ -112,7 +115,7 @@ Forge remembers the layout: where each panel is, which ones are hidden and open,
 
 ## Settings
 
-**Forge › Settings…** (⌘,; on Linux and Windows, File › Preferences › Settings…) opens the Settings tab: every setting, in sections (Appearance, Editor, Workspace, Files, Languages, Terminal, Git, Debugging, Agents, .NET, Commits, and one per extension that has settings), with a search box. Changes save as you make them; a dot marks what differs from the default, and the arrow next to it resets it. Lists and maps open the file at the right place.
+**Forge › Settings…** (⌘,; on Linux and Windows, File › Preferences › Settings…) opens the Settings tab: every setting, in sections (Appearance, Editor, Workspace, Files, Languages, Terminal, Git, Debugging, Layout, Agents, .NET, Commits, and one per extension that has settings), with a search box. Changes save as you make them; a dot marks what differs from the default, and the arrow next to it resets it. Lists and maps open the file at the right place.
 
 **Key bindings.** **Forge › Key Bindings…** (⌘K ⌘S; on Linux and Windows, File › Preferences › Key Bindings…) opens a tab with every command and its keys. Search by name or by pressing the keys; double-click a row (or Enter) to change its keys or the context where they apply; right-click to remove a binding or copy its command; the filter shows conflicts. What you change goes to your `keymap.json`, which *Edit in JSON* opens.
 
@@ -130,6 +133,7 @@ The settings are stored in files in `~/Library/Application Support/Forge/config`
 | `agents.json` | The agents threads can talk to, and MCP servers |
 | `dotnet.json` | Solution Explorer and NuGet options |
 | `git.json` | Commit options: signing off |
+| `layout.json` | Layout options: the debugging layout |
 | `extensions.json` | Extension settings |
 | `AGENTS.md` | Your instructions for agents, in every project (see [Agents](#agents)) |
 
@@ -166,6 +170,8 @@ When you save a palette, its theme reloads. Syntax scopes inherit from their pre
 ![The Project panel with Forge Dark icons: folders, C#, project files, YAML, Helm templates, GitHub workflows, Docker and Makefile](images/file-explorer.jpg)
 
 **From extensions.** Extensions can bring themes and icon themes too. They show in the selectors while the extension is installed. *Install Themes* in either selector opens the Extensions panel. See [EXTENSIONS.md](EXTENSIONS.md#themes-and-icon-themes).
+
+**Interface size.** View › *Bigger Interface* and *Smaller Interface* (⌘K = and ⌘K −) change the size of everything around the editor: text, icons, buttons and bars. *Actual Interface Size* (⌘K 0) goes back to the `ui_font_size` setting, which sets the size Forge starts with. View › *Zoom In* and *Zoom Out* change only the editor's font. **Density** on the Appearance page leaves more or less room around buttons, rows and bars (compact, default or comfortable).
 
 ## Run and debug
 

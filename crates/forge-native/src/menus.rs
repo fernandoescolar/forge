@@ -62,6 +62,12 @@ actions!(
         DecreaseFontSize,
         /// Restores the editor font size from settings.
         ResetFontSize,
+        /// Makes the whole interface bigger (text, icons, bars), until Forge restarts.
+        IncreaseUiSize,
+        /// Makes the whole interface smaller (text, icons, bars), until Forge restarts.
+        DecreaseUiSize,
+        /// Restores the interface size from settings.
+        ResetUiSize,
         /// Restores editor and UI font sizes from settings.
         ResetAllZoom,
         /// Chooses what Run and Debug start.
@@ -114,6 +120,10 @@ pub fn init(cx: &mut App) {
         forge_ui::key_binding("secondary-+", IncreaseFontSize, None, cx),
         forge_ui::key_binding("secondary--", DecreaseFontSize, None, cx),
         forge_ui::key_binding("secondary-0", ResetFontSize, None, cx),
+        forge_ui::key_binding("secondary-k =", IncreaseUiSize, None, cx),
+        forge_ui::key_binding("secondary-k +", IncreaseUiSize, None, cx),
+        forge_ui::key_binding("secondary-k -", DecreaseUiSize, None, cx),
+        forge_ui::key_binding("secondary-k 0", ResetUiSize, None, cx),
     ]);
     // Only where the system has them: elsewhere GPUI ignores them, or (Windows) panics, and
     // without a handler the command palette doesn't offer them.
@@ -192,6 +202,9 @@ pub fn init(cx: &mut App) {
             .register_action(|_, _: &IncreaseFontSize, _, cx| theme_settings::increase_buffer_font_size(cx))
             .register_action(|_, _: &DecreaseFontSize, _, cx| theme_settings::decrease_buffer_font_size(cx))
             .register_action(|_, _: &ResetFontSize, _, cx| theme_settings::reset_buffer_font_size(cx))
+            .register_action(|_, _: &IncreaseUiSize, _, cx| adjust_ui_size(1.0, cx))
+            .register_action(|_, _: &DecreaseUiSize, _, cx| adjust_ui_size(-1.0, cx))
+            .register_action(|_, _: &ResetUiSize, _, cx| theme_settings::reset_ui_font_size(cx))
             .register_action(|_, _: &ResetAllZoom, _, cx| {
                 theme_settings::reset_ui_font_size(cx);
                 theme_settings::reset_buffer_font_size(cx);
@@ -200,12 +213,42 @@ pub fn init(cx: &mut App) {
             .register_action(|_, _: &zed_actions::IncreaseBufferFontSize, _, cx| theme_settings::increase_buffer_font_size(cx))
             .register_action(|_, _: &zed_actions::DecreaseBufferFontSize, _, cx| theme_settings::decrease_buffer_font_size(cx))
             .register_action(|_, _: &zed_actions::ResetBufferFontSize, _, cx| theme_settings::reset_buffer_font_size(cx))
+            .register_action(|_, action: &zed_actions::IncreaseUiFontSize, _, cx| zed_ui_size(1.0, action.persist, cx))
+            .register_action(|_, action: &zed_actions::DecreaseUiFontSize, _, cx| zed_ui_size(-1.0, action.persist, cx))
+            .register_action(|_, action: &zed_actions::ResetUiFontSize, _, cx| {
+                if action.persist {
+                    let fs = <dyn fs::Fs>::global(cx);
+                    settings::update_settings_file(fs, cx, |settings, _| settings.theme.ui_font_size = None);
+                } else {
+                    theme_settings::reset_ui_font_size(cx);
+                }
+            })
             .register_action(|_, _: &zed_actions::ResetAllZoom, _, cx| {
                 theme_settings::reset_ui_font_size(cx);
                 theme_settings::reset_buffer_font_size(cx);
             });
     })
     .detach();
+}
+
+/// The interface's size, by `delta` pixels of its font (which sizes icons, bars and spacing
+/// too), until Forge restarts or it is reset; the editor font keeps its own zoom.
+fn adjust_ui_size(delta: f32, cx: &mut App) {
+    theme_settings::adjust_ui_font_size(cx, |size| size + gpui::px(delta));
+}
+
+/// Zed's UI font actions, for bindings in user keymaps: `persist` writes the new size to
+/// the settings file instead.
+fn zed_ui_size(delta: f32, persist: bool, cx: &mut App) {
+    if !persist {
+        return adjust_ui_size(delta, cx);
+    }
+    let fs = <dyn fs::Fs>::global(cx);
+    settings::update_settings_file(fs, cx, move |settings, cx| {
+        use settings::Settings as _;
+        let size = theme_settings::ThemeSettings::get_global(cx).ui_font_size(cx) + gpui::px(delta);
+        settings.theme.ui_font_size = Some(f32::from(theme_settings::clamp_font_size(size)).into());
+    });
 }
 
 /// Closes the project but keeps the window, showing the welcome page.
@@ -340,6 +383,8 @@ pub struct MenuState {
     pub left_dock: bool,
     pub right_dock: bool,
     pub bottom_dock: bool,
+    /// View › Focus Mode is on.
+    pub focus_mode: bool,
     /// The .NET commands are offered where they apply.
     pub has_solution: bool,
 }
@@ -397,10 +442,12 @@ fn note_window(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<
     }
     let fullscreen = window.is_fullscreen();
     let (left_dock, right_dock, bottom_dock) = (workspace.left_dock().read(cx).is_open(), workspace.right_dock().read(cx).is_open(), workspace.bottom_dock().read(cx).is_open());
+    let focus_mode = crate::docks::modes_for(cx.entity_id(), cx).is_some_and(|m| m.read(cx).in_focus());
     let has_solution = workspace.panel::<forge_dotnet::SolutionExplorer>(cx).is_some_and(|panel| panel.read(cx).model().read(cx).solution.is_some());
     update_state(cx, |state| {
         state.fullscreen = fullscreen;
         (state.left_dock, state.right_dock, state.bottom_dock) = (left_dock, right_dock, bottom_dock);
+        state.focus_mode = focus_mode;
         state.has_solution = has_solution;
     });
 }
@@ -746,6 +793,8 @@ fn mac_view_menu(state: &MenuState, panels: MenuItem) -> Menu {
         MenuItem::action(show_or_hide(state.right_dock, "Right Sidebar"), workspace::ToggleRightDock),
         MenuItem::action(show_or_hide(state.bottom_dock, "Bottom Panel"), workspace::ToggleBottomDock),
         MenuItem::action("Maximize Panel", workspace::ToggleZoom),
+        MenuItem::action(if state.focus_mode { "Exit Focus Mode" } else { "Enter Focus Mode" }, crate::docks::ToggleFocusMode),
+        MenuItem::action("Reset Layout", crate::docks::ResetLayout),
         MenuItem::separator(),
         MenuItem::submenu(Menu::new("Editor Layout").items(editor_layout_items())),
         editor_options(),
@@ -758,6 +807,10 @@ fn mac_view_menu(state: &MenuState, panels: MenuItem) -> Menu {
         MenuItem::action("Zoom In", IncreaseFontSize),
         MenuItem::action("Zoom Out", DecreaseFontSize),
         MenuItem::action("Actual Size", ResetFontSize),
+        MenuItem::separator(),
+        MenuItem::action("Bigger Interface", IncreaseUiSize),
+        MenuItem::action("Smaller Interface", DecreaseUiSize),
+        MenuItem::action("Actual Interface Size", ResetUiSize),
         MenuItem::action("Reset All Zoom", ResetAllZoom),
         MenuItem::separator(),
         MenuItem::action(if state.fullscreen { "Exit Full Screen" } else { "Enter Full Screen" }, ToggleFullScreen),
@@ -771,6 +824,8 @@ fn other_view_menu(state: &MenuState, panels: MenuItem) -> Menu {
         MenuItem::action("Bottom Dock", workspace::ToggleBottomDock).checked(state.bottom_dock),
         MenuItem::action("All Docks", workspace::ToggleAllDocks),
         MenuItem::action("Maximize Panel", workspace::ToggleZoom),
+        MenuItem::action("Focus Mode", crate::docks::ToggleFocusMode).checked(state.focus_mode),
+        MenuItem::action("Reset Layout", crate::docks::ResetLayout),
         MenuItem::separator(),
     ];
     layout.extend(editor_layout_items());
@@ -785,6 +840,10 @@ fn other_view_menu(state: &MenuState, panels: MenuItem) -> Menu {
         MenuItem::action("Zoom In", IncreaseFontSize),
         MenuItem::action("Zoom Out", DecreaseFontSize),
         MenuItem::action("Reset Zoom", ResetFontSize),
+        MenuItem::separator(),
+        MenuItem::action("Bigger Interface", IncreaseUiSize),
+        MenuItem::action("Smaller Interface", DecreaseUiSize),
+        MenuItem::action("Reset Interface Size", ResetUiSize),
         MenuItem::action("Reset All Zoom", ResetAllZoom),
         MenuItem::separator(),
         MenuItem::action("Full Screen", ToggleFullScreen).checked(state.fullscreen),
@@ -1242,6 +1301,7 @@ mod tests {
             init(cx);
             crate::open_editors::init(cx);
             crate::docks::init(cx);
+            crate::docks::init_modes(cx);
             crate::settings_view::init(cx);
             forge_agents::commit_message::init(cx);
             forge_agents::context::init(cx);

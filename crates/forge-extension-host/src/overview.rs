@@ -358,18 +358,10 @@ impl Render for ExtensionsPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors().clone();
         let handle: Arc<dyn PanelHandle> = Arc::new(cx.entity());
-        let header = h_flex()
-            .gap_1()
-            .px_2()
-            .py_1()
-            .border_b_1()
-            .border_color(colors.border)
-            .child(forge_ui::panel_grip("extensions-grip", handle, "Extensions", Some(IconName::Blocks)))
-            .child(Label::new("Extensions").weight(FontWeight::BOLD))
-            .child(div().flex_1())
+        let header = forge_ui::panel_header(forge_ui::panel_grip("extensions-grip", handle, "Extensions", Some(IconName::Blocks)), "Extensions")
             .when(self.view == View::Browse, |el| {
                 let loading = self.registry.read(cx).loading;
-                el.child(
+                el.action(
                     IconButton::new("forge-ext-browse-refresh", IconName::RotateCw)
                         .icon_size(IconSize::Small)
                         .disabled(loading)
@@ -378,7 +370,7 @@ impl Render for ExtensionsPanel {
                 )
             })
             .when(self.view == View::Installed && !crate::browse::available_updates(cx).is_empty(), |el| {
-                el.child(
+                el.action(
                     Button::new("forge-ext-update-all", "Update All")
                         .style(ButtonStyle::Subtle)
                         .size(ButtonSize::Compact)
@@ -386,7 +378,7 @@ impl Render for ExtensionsPanel {
                         .on_click(|_, _, cx| crate::browse::update_all(cx)),
                 )
             })
-            .child(Self::install_menu());
+            .action(Self::install_menu());
         let switch = div().px_2().pt_2().child(self.view_switch(cx));
 
         let query = self.search.read(cx).text(cx).to_lowercase();

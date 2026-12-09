@@ -103,6 +103,9 @@ pub enum HostEvent {
     Committed { panel: String },
     /// Extension panel `panel` should be the visible tab of its slot.
     Reveal { panel: String },
+    /// A newly registered panel got extension slot `slot` to itself: the slot goes to the
+    /// side the extension asked for (once; after that it stays where the user puts it).
+    Placed { slot: usize, position: workspace::dock::DockPosition },
 }
 
 pub struct ExtensionHost {
@@ -378,12 +381,18 @@ impl ExtensionHost {
         cx.notify();
     }
 
-    fn add_panel(&mut self, info: PanelInfo, cx: &mut Context<Self>) {
+    fn add_panel(&mut self, info: PanelInfo, position: Option<workspace::dock::DockPosition>, cx: &mut Context<Self>) {
         self.panels.retain(|p| p.id != info.id);
         let id = info.id.clone();
         self.panels.push(info);
         let registered = self.registered();
         if self.layout.place(&id, &registered) {
+            // First time here: a slot of its own goes where the extension asked.
+            if let (Some(position), Some(slot)) = (position, self.layout.slot_of(&id)) {
+                if self.layout.tabs(slot, &registered).all(|t| *t == id) {
+                    cx.emit(HostEvent::Placed { slot, position });
+                }
+            }
             self.layout_changed(cx);
         } else {
             cx.emit(HostEvent::Changed);
@@ -566,7 +575,8 @@ impl ExtensionHost {
                     fill: str_arg("layout").as_deref() == Some("fill"),
                     extension: str_arg("extension"),
                 };
-                self.add_panel(info, cx);
+                let position = str_arg("position").and_then(|p| forge_ui::dock_position::decode(&p));
+                self.add_panel(info, position, cx);
                 self.reply(id, Ok(Value::Null));
             }
             "panels.unregister" => {

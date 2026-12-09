@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use git_ui::git_graph::GitGraph;
 use gpui::{
-    Action, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement as _, IntoElement,
+    Action, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
     ParentElement as _, Pixels, Render, Styled as _, Subscription, Window, actions, div, px,
 };
 use project::{Project, git_store::{GitStoreEvent, RepositoryId}};
@@ -82,20 +82,15 @@ impl Render for HistoryPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors().clone();
         let branch = self.project.read(cx).active_repository(cx).and_then(|repo| repo.read(cx).branch.as_ref().map(|b| b.name().to_string()));
-        let header = h_flex()
-            .gap_2()
-            .px_2()
-            .py_1()
-            .border_b_1()
-            .border_color(colors.border)
-            .child(forge_ui::panel_grip("history-panel-grip", Arc::new(cx.entity()), "History", Some(IconName::HistoryRerun)))
-            .child(Label::new("History").weight(FontWeight::BOLD))
-            .children(branch.map(|b| {
-                h_flex()
-                    .gap_1()
-                    .child(Icon::new(IconName::GitBranch).size(IconSize::XSmall).color(Color::Muted))
-                    .child(Label::new(b).size(LabelSize::Small).color(Color::Muted))
-            }));
+        let header = forge_ui::panel_header(forge_ui::panel_grip("history-panel-grip", Arc::new(cx.entity()), "History", Some(IconName::HistoryRerun)), "History")
+            .when_some(branch, |header, b| {
+                header.meta(
+                    h_flex()
+                        .gap_1()
+                        .child(Icon::new(IconName::GitBranch).size(IconSize::XSmall).color(Color::Muted))
+                        .child(Label::new(b).size(LabelSize::Small).color(Color::Muted)),
+                )
+            });
 
         let body = match &self.graph {
             Some((_, graph)) => div().flex_1().min_h_0().child(graph.clone()).into_any_element(),
