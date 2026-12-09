@@ -20,14 +20,14 @@ pub(crate) fn init(_: &mut App) {
     ide_tools().register(IdeTool::new(
         "run_tests",
         "Run tests",
-        "Run tests in Forge's Tests panel (.NET, Go, Rust, Jest, Vitest, pytest), where the user sees them run and their results in the editor. \
-Returns how many passed, failed and were skipped, and each failure with its file, line, message and stack; or the build output when nothing could run. \
-With no arguments it runs every test. Waits for the run to end.",
+        "Run tests in Forge's Tests panel (.NET, Go, Rust, Jest, Vitest, pytest), where the user sees them. Waits, then returns how many \
+passed, failed and were skipped, and each failure with its file, line, message and stack; or the build output when nothing could \
+run. No arguments: every test.",
         json!({
             "type": "object",
             "properties": {
-                "path": { "type": "string", "description": "Only the tests in this file, or in the files under this folder (relative to the project root)." },
-                "name": { "type": "string", "description": "Only the tests whose name (with its class and namespace) contains this, ignoring case." }
+                "path": { "type": "string", "description": "Only the tests in this file or folder (relative to the project root)." },
+                "name": { "type": "string", "description": "Only the tests whose full name (with class and namespace) contains this, ignoring case." }
             }
         }),
         ToolEffect::RunsCode,

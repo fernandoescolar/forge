@@ -12,9 +12,9 @@ pub(crate) fn init(_: &mut App) {
     ide_tools().register(IdeTool::new(
         "http_request",
         "Send an HTTP request",
-        "Send an HTTP request through Forge's .http support, instead of curl: the user sees it and its response in Forge. \
-Either the request at `line` of a `.http` file, or an ad-hoc one (`method`, `url`, `headers`, `body`). `{{variables}}` resolve with the project's \
-http-client.env.json environment the user selected. Returns status, headers, timing and body; when the program is being debugged and stops at a breakpoint while handling it, returns where it stopped and the local variables instead.",
+        "Send an HTTP request through Forge's .http client instead of curl (the user sees it and its response): the request at `line` of a \
+`.http` file, or an ad-hoc one. `{{variables}}` use the selected http-client.env.json environment. Returns status, headers, timing \
+and body; if the debugged program stops at a breakpoint while handling it, where it stopped and the local variables instead.",
         json!({
             "type": "object",
             "properties": {

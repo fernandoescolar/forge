@@ -18,8 +18,8 @@ pub(crate) fn init(_: &mut App) {
     tools.register(IdeTool::new(
         "run_app",
         "Run the app",
-        "Start one of the project's run targets as the title bar's Run button does (a .NET app or Aspire host, a Cargo binary, a Go main package, \
-a package.json script, a Python program), in a terminal the user sees. Returns its first seconds of output; then use `app_output` and `stop_app`. \
+        "Start a run target as the title bar's Run button does (.NET app or Aspire host, Cargo binary, Go main package, package.json \
+script, Python program), in a terminal the user sees. Returns its first seconds of output; then use `app_output` and `stop_app`. \
 One thing runs at a time.",
         json!({ "type": "object", "properties": { "target": { "type": "string", "description": "The target's name. Leave it out for the one selected in the title bar; a wrong name lists them." } } }),
         ToolEffect::RunsCode,

@@ -2,7 +2,7 @@
   {
     "name": "user_context",
     "title": "What the user is looking at",
-    "description": "What the user is working on right now in Forge: the file and line they are on and what they selected, the files they have open, the problems the language servers report near their cursor, the end of the terminal they last used, and the tests that failed in their last run. Call it when they refer to \"this\", \"here\", \"the error\" or \"the failing test\".",
+    "description": "The user's current context in Forge: the file, line and selection they are on, their open files, the problems near their cursor, their terminal's last output and the tests that failed last. Call it when they say \"this\", \"here\", \"the error\" or \"the failing test\".",
     "inputSchema": {
       "type": "object",
       "properties": {}
@@ -11,7 +11,7 @@
   {
     "name": "remember",
     "title": "Remember for the project",
-    "description": "Propose a note for the project's standing instructions (its AGENTS.md), which agents get at the start of every session: how to build or test it, a convention, a trap you ran into. One short, self-contained note per call. The user may edit it, and keeps it or not; returns which.",
+    "description": "Propose a short, self-contained note for the project's AGENTS.md, which agents get at the start of every session: how to build or test it, a convention, a trap. The user may edit it; returns whether they kept it.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -28,7 +28,7 @@
   {
     "name": "ask_user",
     "title": "Ask the user",
-    "description": "Ask the user a question in the conversation and wait for the answer, instead of ending your turn to ask. Give `options` when the answer is one of a few choices (the user clicks one, or writes something else). Returns the answer, or that the user skipped the question (then decide yourself and say what you chose).",
+    "description": "Ask the user a question and wait for the answer, instead of ending your turn to ask. Give `options` when it is one of a few choices. Returns the answer, or that they skipped it (then decide and say what you chose).",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -53,7 +53,7 @@
   {
     "name": "notify",
     "title": "Notify the user",
-    "description": "Tell the user something worth their attention now (a long task finished, something needs them) with a notification in Forge. Doesn't wait for anything.",
+    "description": "Show the user a notification in Forge (a long task finished, something needs them). Doesn't wait.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -70,7 +70,7 @@
   {
     "name": "propose_commit",
     "title": "Propose a commit",
-    "description": "Propose a git commit to the user instead of running `git commit`. Forge shows the message and the files in the conversation; the user commits them from Forge, edits the message in the Git panel, or declines. Waits for that decision and returns the new commit's SHA and final message, or that the user declined. Don't stage files yourself: list them in `files`. Don't write Signed-off-by lines: Forge signs the commit off as the user when the repository asks for it.",
+    "description": "Propose a commit instead of running `git commit`: the user commits it from Forge, edits the message, or declines. Returns the new commit's SHA and message, or that they declined. List the files in `files` instead of staging them. No Signed-off-by lines: Forge adds them when the repository asks.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -94,7 +94,7 @@
   {
     "name": "propose_push",
     "title": "Propose a push",
-    "description": "Propose pushing the current branch to the user instead of running `git push`. Forge shows the branch, where it goes and the commits it takes; the user pushes or declines. Pushes go to the branch's upstream, or create the branch on the remote and make it the upstream. Never forced. Waits for that decision and returns the result.",
+    "description": "Propose pushing the current branch instead of running `git push`: the user pushes or declines. Goes to the upstream, or creates the branch on the remote as its upstream. Never forced. Returns the result.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -108,7 +108,7 @@
   {
     "name": "diagnostics",
     "title": "Errors and warnings",
-    "description": "The errors and warnings the language servers report, as the user sees them in the editor (unsaved edits included): in a file or a folder, in the files you changed in this conversation, or in every file that has some. Waits for the servers to catch up after recent edits. Faster than building the project.",
+    "description": "The language servers' errors and warnings (unsaved edits included): in a file or folder, in the files you changed, or everywhere. Waits for the servers after recent edits. Faster than building.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -133,7 +133,7 @@
   {
     "name": "check_file",
     "title": "Check your changes",
-    "description": "After editing: the problems your changes brought to a file (or to every file you changed in this conversation), once the language servers have looked at the new code. Problems the file already had before you changed it are left out (only counted), so what it lists is yours to fix. Call it after each round of edits, before moving on.",
+    "description": "The problems your changes brought to a file, or to every file you changed (without `path`), once the language servers have caught up; problems it had before are only counted. Call it once after a round of edits.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -147,13 +147,13 @@
   {
     "name": "go_to_definition",
     "title": "Go to definition",
-    "description": "Where a symbol is defined, according to the language server: file, line, column and that line's code.",
+    "description": "Where a symbol is defined (language server): file, line, column and code.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "path": {
           "type": "string",
-          "description": "The file, relative to the project root (or absolute)."
+          "description": "Relative to the project root, or absolute."
         },
         "line": {
           "type": "integer",
@@ -175,13 +175,13 @@
   {
     "name": "find_references",
     "title": "Find references",
-    "description": "Every place a symbol is used, according to the language server (more precise than text search): file, line, column and code.",
+    "description": "Every place a symbol is used (language server; more precise than text search): file, line, column and code.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "path": {
           "type": "string",
-          "description": "The file, relative to the project root (or absolute)."
+          "description": "Relative to the project root, or absolute."
         },
         "line": {
           "type": "integer",
@@ -203,13 +203,13 @@
   {
     "name": "rename_symbol",
     "title": "Rename a symbol",
-    "description": "Rename a symbol everywhere it is used, with the language server's rename (like the editor's), instead of search and replace. The change goes through the editor and into the conversation's changes, which the user reviews; the user may be asked first. Returns the files changed.",
+    "description": "Rename a symbol everywhere with the language server, instead of search and replace. The change joins the conversation's changes for review; the user may be asked first. Returns the files changed.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "path": {
           "type": "string",
-          "description": "The file, relative to the project root (or absolute)."
+          "description": "Relative to the project root, or absolute."
         },
         "line": {
           "type": "integer",
@@ -236,13 +236,13 @@
   {
     "name": "hover",
     "title": "Type and docs",
-    "description": "What the language server says about a symbol: its type or signature and its documentation.",
+    "description": "A symbol's type or signature and its docs (language server).",
     "inputSchema": {
       "type": "object",
       "properties": {
         "path": {
           "type": "string",
-          "description": "The file, relative to the project root (or absolute)."
+          "description": "Relative to the project root, or absolute."
         },
         "line": {
           "type": "integer",
@@ -264,13 +264,13 @@
   {
     "name": "document_symbols",
     "title": "File outline",
-    "description": "A file's outline from its language server: its types, functions, methods and fields, nested, with their lines. Read it before reading a large file whole, to go straight to the part you need.",
+    "description": "A file's outline (types, functions, methods, fields, nested, with lines). Read it before reading a large file whole.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "path": {
           "type": "string",
-          "description": "The file, relative to the project root (or absolute)."
+          "description": "Relative to the project root, or absolute."
         }
       },
       "required": [
@@ -281,13 +281,13 @@
   {
     "name": "go_to_implementation",
     "title": "Go to implementations",
-    "description": "Where an interface, a trait or an abstract/virtual method is implemented, according to the language server.",
+    "description": "Where an interface, trait or abstract/virtual method is implemented (language server).",
     "inputSchema": {
       "type": "object",
       "properties": {
         "path": {
           "type": "string",
-          "description": "The file, relative to the project root (or absolute)."
+          "description": "Relative to the project root, or absolute."
         },
         "line": {
           "type": "integer",
@@ -309,13 +309,13 @@
   {
     "name": "go_to_type_definition",
     "title": "Go to type definition",
-    "description": "Where the type of a variable, parameter or expression is defined (not the variable itself).",
+    "description": "Where the type of a variable, parameter or expression is defined.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "path": {
           "type": "string",
-          "description": "The file, relative to the project root (or absolute)."
+          "description": "Relative to the project root, or absolute."
         },
         "line": {
           "type": "integer",
@@ -337,13 +337,13 @@
   {
     "name": "call_hierarchy",
     "title": "Call hierarchy",
-    "description": "Who calls a function or method (`incoming`, the default), or what it calls (`outgoing`), with where: to see what a change to it affects before making it.",
+    "description": "Who calls a function or method (`incoming`, the default) or what it calls (`outgoing`): what a change to it affects.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "path": {
           "type": "string",
-          "description": "The file, relative to the project root (or absolute)."
+          "description": "Relative to the project root, or absolute."
         },
         "line": {
           "type": "integer",
@@ -371,13 +371,13 @@
   {
     "name": "signature_help",
     "title": "Signature help",
-    "description": "The signatures (overloads) and parameter docs of the function called on a line, as `symbol(…)`: what to pass it.",
+    "description": "The signatures and parameter docs of the function called on a line, as `symbol(…)`.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "path": {
           "type": "string",
-          "description": "The file, relative to the project root (or absolute)."
+          "description": "Relative to the project root, or absolute."
         },
         "line": {
           "type": "integer",
@@ -399,7 +399,7 @@
   {
     "name": "workspace_symbols",
     "title": "Find symbols",
-    "description": "Types, functions and other symbols whose name matches, across the project, with where they are (the language servers' workspace symbols).",
+    "description": "Symbols across the project whose name matches, with where they are.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -416,13 +416,13 @@
   {
     "name": "code_actions",
     "title": "Code actions",
-    "description": "The language server's code actions on some lines: quick fixes for the problems there, imports to add, refactors. Apply one with `apply_code_action`.",
+    "description": "The language server's code actions on some lines: quick fixes, imports, refactors. Apply one with `apply_code_action`.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "path": {
           "type": "string",
-          "description": "The file, relative to the project root (or absolute)."
+          "description": "Relative to the project root, or absolute."
         },
         "line": {
           "type": "integer",
@@ -444,13 +444,13 @@
   {
     "name": "apply_code_action",
     "title": "Apply a code action",
-    "description": "Apply one of the code actions `code_actions` listed for those lines, by its exact title. The change goes through the editor into the conversation's changes; the user may be asked first. Returns the files changed.",
+    "description": "Apply a code action `code_actions` listed, by its exact title. The change joins the conversation's changes; the user may be asked first. Returns the files changed.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "path": {
           "type": "string",
-          "description": "The file, relative to the project root (or absolute)."
+          "description": "Relative to the project root, or absolute."
         },
         "line": {
           "type": "integer",
@@ -477,13 +477,13 @@
   {
     "name": "format_file",
     "title": "Format a file",
-    "description": "Format a file with the project's formatter (as the editor's Format does). The change joins the conversation's changes.",
+    "description": "Format a file with the project's formatter. The change joins the conversation's changes.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "path": {
           "type": "string",
-          "description": "The file, relative to the project root (or absolute)."
+          "description": "Relative to the project root, or absolute."
         }
       },
       "required": [
@@ -494,13 +494,13 @@
   {
     "name": "set_breakpoint",
     "title": "Set a breakpoint",
-    "description": "Set a breakpoint at a line (replacing one already there), optionally only when a condition holds. It shows in the editor's gutter; running debug sessions pick it up. Returns the breakpoints set.",
+    "description": "Set a breakpoint at a line (replacing one there), optionally with a condition. Running debug sessions pick it up. Returns the breakpoints set.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "path": {
           "type": "string",
-          "description": "The file, relative to the project root (or absolute)."
+          "description": "Relative to the project root, or absolute."
         },
         "line": {
           "type": "integer",
@@ -527,7 +527,7 @@
       "properties": {
         "path": {
           "type": "string",
-          "description": "The file, relative to the project root (or absolute)."
+          "description": "Relative to the project root, or absolute."
         },
         "line": {
           "type": "integer",
@@ -544,7 +544,7 @@
   {
     "name": "start_debugging",
     "title": "Start debugging",
-    "description": "Debug a run target (like the title bar's Debug) or tests (like a test's Debug button), with the breakpoints set. Builds, starts, and waits until it stops at a breakpoint: returns where (stack) and the local variables, or that it ended without stopping. Tests are waited for up to a minute; an app for 15 seconds, since a server stops only once something calls it: then trigger that code (`http_request` returns where the program stops). Give `test_path` or `test_name` for tests, else `target` (or nothing, for the selected target).",
+    "description": "Debug a run target or tests with the breakpoints set: builds, starts and waits until it stops, then returns the stack and local variables, or that it ended. Waits up to a minute for tests, 15 seconds for an app (a server stops only once something calls it: trigger that code, e.g. with `http_request`). `test_path` or `test_name` for tests, else `target` (default: the selected one).",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -572,7 +572,7 @@
   {
     "name": "debug_step",
     "title": "Continue or step",
-    "description": "Move the paused program on and wait until it stops again: `continue` (to the next breakpoint), `step_over`, `step_in`, `step_out`, or `pause` a running program. Returns the new stack and local variables, or that it ended.",
+    "description": "Move the paused program on (`continue` to the next breakpoint, `step_over`, `step_in`, `step_out`) or `pause` it, and wait until it stops. Returns the stack and local variables, or that it ended.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -593,7 +593,7 @@
   {
     "name": "debug_evaluate",
     "title": "Evaluate an expression",
-    "description": "Evaluate an expression in the paused program's current frame (as the debug console does) and return its value and type.",
+    "description": "Evaluate an expression in the paused program's current frame: its value and type.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -618,13 +618,13 @@
   {
     "name": "show_file",
     "title": "Show a file to the user",
-    "description": "Open a file in the user's editor at a line (or a range of lines, selected), to point them at something you are talking about.",
+    "description": "Open a file in the user's editor at a line (or select a range), to point them at it.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "path": {
           "type": "string",
-          "description": "The file, relative to the project root (or absolute)."
+          "description": "Relative to the project root, or absolute."
         },
         "line": {
           "type": "integer",
@@ -645,7 +645,7 @@
   {
     "name": "show_changes",
     "title": "Show your changes",
-    "description": "Open the review of the files you changed in this conversation as diffs (where the user keeps or undoes each change), at one file if given.",
+    "description": "Open the review of the files you changed in this conversation (diffs the user keeps or undoes), at `path` if given.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -659,13 +659,13 @@
   {
     "name": "read_file",
     "title": "Read a file",
-    "description": "Reads lines of a file, numbered, as Forge has it (unsaved edits included): from `start_line`, or the last `tail` lines. Use it instead of `head`, `tail`, `sed -n` or `cat` in a shell. Without `lines` it reads 250 lines.",
+    "description": "Numbered lines of a file as Forge has it (unsaved edits included): from `start_line`, or the last `tail` lines; 250 unless `lines` says. Instead of `cat`, `head`, `tail` or `sed -n`.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "path": {
           "type": "string",
-          "description": "The file, relative to the project root (or absolute)."
+          "description": "Relative to the project root, or absolute."
         },
         "start_line": {
           "type": "integer",
@@ -693,7 +693,7 @@
   {
     "name": "search",
     "title": "Search the project",
-    "description": "Searches the project's files for text or a regex with Forge's search (the Search panel's): unsaved edits included, files git ignores and the ones kept from agents left out. Answers `path:line: text` like grep. Use it instead of `grep`, `rg` or `find` in a shell.",
+    "description": "Search the project for text or a regex (unsaved edits included; git-ignored files and those kept from agents left out). Answers `path:line: text` like grep. Instead of `grep`, `rg` or `find`.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -758,7 +758,7 @@
   {
     "name": "git_history",
     "title": "Search git history",
-    "description": "Reads the repository's history, without changing anything. `action`: `log` (commits, of `path` if given, following renames; filter by `author`, `since`, `message`), `changes` (commits that added or removed `text`, or whose changed lines match `regex`; `patch` for their diffs), `show` (a `commit`: message and diff, of `path` if given; `stat_only` for the files), `file_at` (`path` as it was at `commit`), `blame` (who last changed each line of `path`, `start_line`-`end_line`), `diff` (between `from` and `to`, or `from` and the working tree, or the uncommitted changes; `stat_only` for the files). Use it instead of git commands in a shell.",
+    "description": "The repository's history, read-only. `action`: `log` (commits, of `path` if given), `changes` (commits that added or removed `text`, or whose changed lines match `regex`), `show` (a `commit`), `file_at` (`path` at `commit`), `blame` (`path`, `start_line`-`end_line`), `diff` (`from` to `to`, `from` to the working tree, or the uncommitted changes). Instead of git commands in a shell.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -841,7 +841,7 @@
   {
     "name": "run_command",
     "title": "Run a command",
-    "description": "Runs a shell command in a terminal of Forge's that the user watches live in this conversation, and returns its exit code and output (the end of it, if long) once it ends. Use it for builds, installs, scripts, migrations and anything that takes a while (your own shell tool only shows the user the output at the end). The user's permission settings apply, as for your other commands.",
+    "description": "Run a shell command in a Forge terminal the user watches live; returns the exit code and output (its end, if long). For builds, installs, scripts and anything slow. The user's permission settings apply.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -862,16 +862,16 @@
         "tail": {
           "type": "integer",
           "minimum": 1,
-          "description": "Pass on only the last this many lines of the output (instead of `| tail`)."
+          "description": "Only the last this many lines (instead of `| tail`)."
         },
         "head": {
           "type": "integer",
           "minimum": 1,
-          "description": "Pass on only the first this many lines of the output (instead of `| head`)."
+          "description": "Only the first this many lines (instead of `| head`)."
         },
         "filter": {
           "type": "string",
-          "description": "Pass on only the output lines matching this regex (instead of `| grep`); with `tail` or `head`, of those."
+          "description": "Only the lines matching this regex (instead of `| grep`); `tail` or `head` then apply to those."
         }
       },
       "required": [
@@ -882,7 +882,7 @@
   {
     "name": "forge_settings",
     "title": "Forge's settings",
-    "description": "Looks up Forge's settings (the editor's, the terminal's, git, languages, .NET, agents, each extension's…), as the Settings tab has them: each one's key, description, type or allowed values, default and current value, and the file it is in. Search by words (`font size terminal`), or list a whole page with `page`. Use it before proposing changes with `change_settings`.",
+    "description": "Look up Forge's settings as the Settings tab has them (key, description, type or values, default, current value, file): by words (`font size terminal`) or a whole `page`. Use it before `change_settings`.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -900,7 +900,7 @@
   {
     "name": "change_settings",
     "title": "Change settings",
-    "description": "Proposes changes to Forge's settings: the user sees each one (before → after) and applies or discards them. They take effect at once. `key` as `forge_settings` shows it; `value: null` puts the default back. Agents' own setup (which agents run, their permissions and MCP servers) is the user's to change: don't propose it.",
+    "description": "Propose changes to Forge's settings; the user applies or discards them, and they take effect at once. `key` as `forge_settings` shows it; `value: null` restores the default. Don't propose agents' own setup (which agents run, their permissions, MCP servers).",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -935,7 +935,7 @@
   {
     "name": "forge_keybindings",
     "title": "Key bindings",
-    "description": "What keys do in Forge (and in which context), or which keys run an action: give `keys` (`cmd-shift-p`, `cmd-k cmd-t`; `secondary` is cmd on macOS and ctrl elsewhere) or words of an action's name (`action`: `minimap`, `terminal::Toggle`). Actions without keys are listed too.",
+    "description": "What keys do in Forge (and where), or which keys run an action: `keys` (`cmd-shift-p`, `cmd-k cmd-t`; `secondary` is cmd on macOS, ctrl elsewhere) or words of an action's name (`action`: `minimap`, `terminal::Toggle`).",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -951,7 +951,7 @@
   {
     "name": "change_keybinding",
     "title": "Change a key binding",
-    "description": "Proposes a key binding for the user's keymap.json: `keys` run `action` (with `args`, if it takes any) where `context` holds (`Editor`, `Workspace`, `Terminal`; everywhere when left out), or do nothing there with `action: null`. The user applies or discards it; it takes effect at once.",
+    "description": "Propose a binding for the user's keymap.json: `keys` run `action` (with `args`) where `context` holds (`Editor`, `Workspace`, `Terminal`; everywhere if left out); `action: null` unbinds. The user applies or discards it.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -981,7 +981,7 @@
   {
     "name": "forge_guide",
     "title": "Forge's guide",
-    "description": "Forge's own documentation: how its features work and where they are set up (agents, threads, tests, debugging, git, .NET, HTTP files, extensions…). Without `topic`, its sections; with one, the sections about it.",
+    "description": "Forge's documentation (agents, threads, tests, debugging, git, .NET, HTTP files, extensions…): its sections, or those about `topic`.",
     "inputSchema": {
       "type": "object",
       "properties": {

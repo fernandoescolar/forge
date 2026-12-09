@@ -21,8 +21,8 @@ use crate::forge_tools::{Ide, open, str_arg};
 /// Lines `read_file` returns when not told how many.
 const DEFAULT_LINES: u32 = 250;
 const MAX_LINES: u32 = 2000;
-/// Characters of git's output passed on, at most.
-const MAX_GIT_OUTPUT: usize = 60_000;
+/// Characters of git's output passed on, at most: as many as Claude Code's shell passes on.
+const MAX_GIT_OUTPUT: usize = 30_000;
 
 fn number(args: &Value, key: &str) -> Option<u64> {
     args.get(key).and_then(Value::as_u64)

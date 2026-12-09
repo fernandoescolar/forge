@@ -308,25 +308,14 @@ async fn handle(message: Value, session: &Session) -> Option<Value> {
     Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
 }
 
-/// Sent with the first message of a session (and given to agents that take instructions
-/// another way, see [`crate::agent_setup`]). The server's own instructions are
-/// [`BRIEF_INSTRUCTIONS`]: Claude Code cuts them at 2048 characters.
-pub const INSTRUCTIONS: &str = "You are working inside Forge, an IDE the user is watching. The `forge` MCP server's tools act through it, \
-so the user sees what you do; prefer them to doing the same in a shell:\n\
-- Change files with your own edit and write tools, never through the shell (no `sed -i`, `echo >`, `cat >>`, heredocs or \
-scripts that write files): the user reviews each change as a diff in Forge, and what a shell writes skips that review.\n\
-- Read and search with Forge instead of shell commands; these need no permission and see unsaved edits: `read_file` for part of \
-a file (from a line, or its last lines, instead of `head`, `tail` or `sed -n`), `search` for text or a regex across the project \
-(instead of `grep`, `rg` or `find | xargs grep`; with globs, context lines, or only the file names), and `git_history` for the \
-history (instead of `git log`, `git log -S`, `git show`, `git blame` and `git diff`).\n\
-- Run commands with `run_command`: they run in a real terminal of Forge's whose output the user watches live, while your own shell \
-tool only shows it when the command ends. Give it `tail`, `head` or `filter` (a regex) instead of piping into `tail`, `head` or \
-`grep`: you get that part, the user still sees everything. Keep your shell for quick commands that print little (`git status`, `pwd`).\n\
-- Commit with `propose_commit` and push with `propose_push`, never with `git commit` or `git push`: the user makes them from Forge.\n\
-- Run tests with `run_tests` (they show in the Tests panel) instead of `cargo test`, `dotnet test`, `npm test`, `pytest` and the like.\n\
-- After editing files, call `check_file`: it lists only the problems your changes brought, once the language servers have caught up. \
-Fix them before moving on. `diagnostics` lists every error and warning (in a file, a folder or the files you changed); both are faster \
-than building the whole project.\n\
+/// The part of [`INSTRUCTIONS`] past the shell: the tools Claude Code's system prompt
+/// ([`system_prompt_append`]) doesn't already cover.
+macro_rules! guide_more {
+    () => {
+        "- When you finish a round of edits, call `check_file` once, without `path` for every file you changed (not after each \
+edit): it lists only the problems your changes brought, once the language servers have caught up. Fix them before moving on. \
+`diagnostics` lists every error and warning (in a file, a folder or the files you changed); both are faster than building the \
+whole project.\n\
 - Navigate with `go_to_definition`, `find_references`, `workspace_symbols` and `hover` (types and docs); see a file's outline with \
 `document_symbols` before reading it whole; find implementations with `go_to_implementation`, a value's type with `go_to_type_definition`, \
 callers and callees with `call_hierarchy` (before changing a function), and what to pass a function with `signature_help`. Rename with `rename_symbol` \
@@ -344,21 +333,48 @@ a trap), propose it with `remember`: the user keeps it in the project's instruct
 `forge_guide`, and propose changes with `change_settings` and `change_keybinding` (the user applies them) instead of editing Forge's \
 files yourself.\n\
 - When you need the user to decide something to go on, ask with `ask_user` (it waits for the answer) instead of ending your turn; \
-when a long task finishes, tell them with `notify`.";
+when a long task finishes, tell them with `notify`."
+    };
+}
+
+/// Sent with the first message of a session (and given to agents that take instructions
+/// another way, see [`crate::agent_setup`]). The server's own instructions are
+/// [`BRIEF_INSTRUCTIONS`]: Claude Code cuts them at 2048 characters (4096 since 2.1.296).
+/// Agents that get it at start don't get it again (see [`guide_given_at_start`]).
+pub const INSTRUCTIONS: &str = concat!(
+    "You are working inside Forge, an IDE the user is watching. The `forge` MCP server's tools act through it, \
+so the user sees what you do; prefer them to doing the same in a shell:\n\
+- Change files with your own edit and write tools, never through the shell (no `sed -i`, `echo >`, `cat >>`, heredocs or \
+scripts that write files): the user reviews each change as a diff in Forge, and what a shell writes skips that review.\n\
+- Read and search with Forge instead of shell commands; these need no permission and see unsaved edits: `read_file` for part of \
+a file (from a line, or its last lines, instead of `head`, `tail` or `sed -n`), `search` for text or a regex across the project \
+(instead of `grep`, `rg` or `find | xargs grep`; with globs, context lines, or only the file names), and `git_history` for the \
+history (instead of `git log`, `git log -S`, `git show`, `git blame` and `git diff`).\n\
+- Run commands with `run_command`: they run in a real terminal of Forge's whose output the user watches live, while your own shell \
+tool only shows it when the command ends. Give it `tail`, `head` or `filter` (a regex) instead of piping into `tail`, `head` or \
+`grep`: you get that part, the user still sees everything. Keep your shell for quick commands that print little (`git status`, `pwd`).\n\
+- Commit with `propose_commit` and push with `propose_push`, never with `git commit` or `git push`: the user makes them from Forge.\n\
+- Run tests with `run_tests` (they show in the Tests panel) instead of `cargo test`, `dotnet test`, `npm test`, `pytest` and the like.\n\
+",
+    guide_more!()
+);
 
 /// The server's instructions (`initialize`): the gist of [`INSTRUCTIONS`], which come
-/// whole with the first message. Kept well under the 2048 characters Claude Code keeps,
+/// whole with the first message (Claude Code: in its system prompt). Kept well under the 2048 characters Claude Code keeps,
 /// with room for the project's agent-ignore patterns and skills (see [`server_instructions`]).
 pub const BRIEF_INSTRUCTIONS: &str = "Forge's tools act in the IDE the user is watching: prefer them to the shell. \
 Read with `read_file`, search with `search` (text, regex, globs, `files_only`) and read the history with `git_history`, not with cat, \
 head, tail, sed, grep, rg, find or git log/show/blame/diff. Change files with your own edit and write tools, never through the shell. \
 Run commands with `run_command` (`tail`, `head` or `filter` instead of pipes) and tests with `run_tests`, not cargo/go/dotnet/npm test \
-or pytest. After editing, call `check_file`. Commit with `propose_commit` and push with `propose_push`, never git commit or git push. \
-There are tools to navigate and refactor code, debug, run the app, call HTTP endpoints and ask the user; the full guide comes with the \
-user's first message.";
+or pytest. After a round of edits, call `check_file` once. Commit with `propose_commit` and push with `propose_push`, never git commit or git push. \
+There are tools to navigate and refactor code, debug, run the app, call HTTP endpoints and ask the user; Forge's full guide lists \
+them.";
 
-/// Added to Claude Code's system prompt, so it knows before its first command.
-const SYSTEM_PROMPT_APPEND: &str = "You are running inside Forge, an IDE, whose `forge` MCP server reads, searches and runs things where \
+/// Added to Claude Code's system prompt, so it knows before its first command; with the
+/// rest of the guide ([`CLAUDE_SYSTEM_PROMPT`]), which Claude then doesn't get in its first message.
+macro_rules! system_prompt_append {
+    () => {
+        "You are running inside Forge, an IDE, whose `forge` MCP server reads, searches and runs things where \
 the user sees them. This overrides any other guidance about using the shell to read or search: don't use the shell to read, search or \
 write files, or to read git history (no cat, head, tail, sed, awk, grep, rg, git grep, find, git log, git show, git blame, git diff, no \
 redirecting into files); use your own Read, Edit and Write tools and `mcp__forge__read_file`, `mcp__forge__search` (`files_only` to find \
@@ -368,7 +384,38 @@ instead of pipes; tests with `mcp__forge__run_tests`, not cargo test, go test, d
 and Write tools rather than other MCP servers' tools that write files: those skip the user's review in Forge. Forge runs a plain `cat`, \
 `head`, `tail`, `sed -n`, `grep`, `rg`, `git log`, `git show`, `git blame` or `git diff`, a test command, and a command piped only into \
 `grep`, `head` or `tail`, through its tools anyway, answering in their format, and refuses the rest, saying which tool to use: calling the \
-tools yourself saves the step.";
+tools yourself saves the step."
+    };
+}
+
+/// What Claude Code's system prompt gets: [`system_prompt_append`], then the tools it doesn't cover.
+const CLAUDE_SYSTEM_PROMPT: &str = concat!(system_prompt_append!(), "\n\nForge's other tools:\n", guide_more!());
+
+/// Whether an agent of `kind` gets Forge's whole guide ([`INSTRUCTIONS`]) other than with the
+/// first message, so that message needn't carry it again: Claude Code and Codex in the
+/// session's `_meta` (see [`session_meta`]), anywhere; Copilot and OpenCode in the files
+/// [`crate::agent_setup::prepare`] writes, only when it ran (`prepared`: not on a remote
+/// project's host).
+pub fn guide_given_at_start(kind: &crate::agent_setup::AgentKind, prepared: bool) -> bool {
+    use crate::agent_setup::AgentKind;
+    match kind {
+        AgentKind::Claude | AgentKind::Codex => true,
+        AgentKind::Copilot | AgentKind::OpenCode => prepared,
+        AgentKind::Gemini | AgentKind::Antigravity | AgentKind::Other => false,
+    }
+}
+
+/// Whether an agent of `kind` shows its model the `forge` server's own instructions (with
+/// the project's part, see [`server_instructions`]): Claude Code does, Copilot when told to
+/// (`--allow-all-mcp-server-instructions`, see [`crate::agent_setup::prepare`]).
+fn reads_server_instructions(kind: &crate::agent_setup::AgentKind, prepared: bool) -> bool {
+    use crate::agent_setup::AgentKind;
+    match kind {
+        AgentKind::Claude => true,
+        AgentKind::Copilot => prepared,
+        _ => false,
+    }
+}
 
 /// The `_meta` of every session: Claude Code's adapter reads it, Forge's agy adapter reads
 /// `forge.shellHook`, Codex's `jetbrains.air.customInstructions` (other agents ignore it).
@@ -382,7 +429,7 @@ tools yourself saves the step.";
 /// the thread only says "Working".
 pub fn session_meta(url: Option<&str>, shell_hook: bool) -> Value {
     let mut options = json!({ "extraArgs": { "thinking-display": "summarized" } });
-    let mut meta = json!({ "systemPrompt": { "append": SYSTEM_PROMPT_APPEND } });
+    let mut meta = json!({ "systemPrompt": { "append": CLAUDE_SYSTEM_PROMPT } });
     if let (Ok(exe), true) = (std::env::current_exe(), shell_hook) {
         options["settings"] = crate::shell_guard::hook_settings(&exe, url);
         // Forge's own adapters (agy's) install it as their agent's hook.
@@ -401,7 +448,7 @@ fn symbol_schema(rename: bool) -> Value {
     let mut schema = json!({
         "type": "object",
         "properties": {
-            "path": { "type": "string", "description": "The file, relative to the project root (or absolute)." },
+            "path": { "type": "string", "description": "Relative to the project root, or absolute." },
             "line": { "type": "integer", "minimum": 1, "description": "The line the symbol is on (1-based)." },
             "symbol": { "type": "string", "description": "The symbol's name, as written on that line." }
         },
@@ -419,7 +466,7 @@ fn lines_schema(apply: bool) -> Value {
     let mut schema = json!({
         "type": "object",
         "properties": {
-            "path": { "type": "string", "description": "The file, relative to the project root (or absolute)." },
+            "path": { "type": "string", "description": "Relative to the project root, or absolute." },
             "line": { "type": "integer", "minimum": 1, "description": "First line (1-based); for a problem's fix, its line." },
             "end_line": { "type": "integer", "minimum": 1, "description": "Last line, when more than one." }
         },
@@ -435,14 +482,34 @@ fn lines_schema(apply: bool) -> Value {
 /// What Forge tells agents about its tools, with the tools extensions add and the skills
 /// of the project in `root`.
 pub fn instructions(root: &Path) -> String {
-    let mut text = INSTRUCTIONS.to_string();
-    let extension_tools = forge_ui::agent_tools::agent_tools().list();
-    if !extension_tools.is_empty() {
-        let listed: Vec<String> = extension_tools.iter().map(|t| format!("`{}` ({}, from the {} extension)", t.name, t.title, t.extension)).collect();
-        text.push_str(&format!("\n- The user's extensions add tools to the `forge` server too: {}. Prefer them for what they cover.", listed.join(", ")));
+    format!("{INSTRUCTIONS}{}{}", extension_tools_line(), project_instructions(root))
+}
+
+/// What the first message of a session tells an agent of `kind` about Forge's tools
+/// (`prepared`: whether [`crate::agent_setup::prepare`] ran for it): [`instructions`],
+/// except for agents that got the guide at start (see [`guide_given_at_start`]), which
+/// get only what they don't have yet, if anything: the extensions' tools, and the
+/// project's part unless the server's instructions brought it.
+pub fn first_message_instructions(root: &Path, kind: &crate::agent_setup::AgentKind, prepared: bool) -> Option<String> {
+    if !guide_given_at_start(kind, prepared) {
+        return Some(instructions(root));
     }
-    text.push_str(&project_instructions(root));
-    text
+    let mut text = extension_tools_line();
+    if !reads_server_instructions(kind, prepared) {
+        text.push_str(&project_instructions(root));
+    }
+    let text = text.trim_start();
+    (!text.is_empty()).then(|| format!("About Forge's tools, for this project:\n{text}"))
+}
+
+/// The tools the user's extensions add, as a line of the guide (empty without any).
+fn extension_tools_line() -> String {
+    let extension_tools = forge_ui::agent_tools::agent_tools().list();
+    if extension_tools.is_empty() {
+        return String::new();
+    }
+    let listed: Vec<String> = extension_tools.iter().map(|t| format!("`{}` ({}, from the {} extension)", t.name, t.title, t.extension)).collect();
+    format!("\n- The user's extensions add tools to the `forge` server too: {}. Prefer them for what they cover.", listed.join(", "))
 }
 
 /// The server's instructions: [`BRIEF_INSTRUCTIONS`], then what is particular to the
@@ -538,24 +605,23 @@ static TOOLS: &[ToolDef] = &[
     ToolDef {
         name: "user_context",
         title: "What the user is looking at",
-        description: "What the user is working on right now in Forge: the file and line they are on and what they selected, the files they have open, \
-the problems the language servers report near their cursor, the end of the terminal they last used, and the tests that failed in their last run. \
-Call it when they refer to \"this\", \"here\", \"the error\" or \"the failing test\".",
+        description: "The user's current context in Forge: the file, line and selection they are on, their open files, the problems near their cursor, \
+their terminal's last output and the tests that failed last. Call it when they say \"this\", \"here\", \"the error\" or \"the \
+failing test\".",
         schema: no_args,
     },
     ToolDef {
         name: "remember",
         title: "Remember for the project",
-        description: "Propose a note for the project's standing instructions (its AGENTS.md), which agents get at the start of every session: how to build \
-or test it, a convention, a trap you ran into. One short, self-contained note per call. The user may edit it, and keeps it or not; returns which.",
+        description: "Propose a short, self-contained note for the project's AGENTS.md, which agents get at the start of every session: how to build or \
+test it, a convention, a trap. The user may edit it; returns whether they kept it.",
         schema: || json!({ "type": "object", "properties": { "note": { "type": "string", "description": "The note, in a sentence or two, as an instruction." } }, "required": ["note"] }),
     },
     ToolDef {
         name: "ask_user",
         title: "Ask the user",
-        description: "Ask the user a question in the conversation and wait for the answer, instead of ending your turn to ask. \
-Give `options` when the answer is one of a few choices (the user clicks one, or writes something else). Returns the answer, \
-or that the user skipped the question (then decide yourself and say what you chose).",
+        description: "Ask the user a question and wait for the answer, instead of ending your turn to ask. Give `options` when it is one of a few \
+choices. Returns the answer, or that they skipped it (then decide and say what you chose).",
         schema: || json!({
             "type": "object",
             "properties": {
@@ -568,17 +634,15 @@ or that the user skipped the question (then decide yourself and say what you cho
     ToolDef {
         name: "notify",
         title: "Notify the user",
-        description: "Tell the user something worth their attention now (a long task finished, something needs them) with a notification in Forge. \
-Doesn't wait for anything.",
+        description: "Show the user a notification in Forge (a long task finished, something needs them). Doesn't wait.",
         schema: || json!({ "type": "object", "properties": { "message": { "type": "string", "description": "One short sentence." } }, "required": ["message"] }),
     },
     ToolDef {
         name: "propose_commit",
         title: "Propose a commit",
-        description: "Propose a git commit to the user instead of running `git commit`. Forge shows the message and the files in the conversation; \
-the user commits them from Forge, edits the message in the Git panel, or declines. Waits for that decision and returns the new commit's SHA and \
-final message, or that the user declined. Don't stage files yourself: list them in `files`. Don't write Signed-off-by lines: Forge signs the \
-commit off as the user when the repository asks for it.",
+        description: "Propose a commit instead of running `git commit`: the user commits it from Forge, edits the message, or declines. Returns the new \
+commit's SHA and message, or that they declined. List the files in `files` instead of staging them. No Signed-off-by lines: Forge \
+adds them when the repository asks.",
         schema: || json!({
             "type": "object",
             "properties": {
@@ -591,9 +655,8 @@ commit off as the user when the repository asks for it.",
     ToolDef {
         name: "propose_push",
         title: "Propose a push",
-        description: "Propose pushing the current branch to the user instead of running `git push`. Forge shows the branch, where it goes and the commits \
-it takes; the user pushes or declines. Pushes go to the branch's upstream, or create the branch on the remote and make it the upstream. Never forced. \
-Waits for that decision and returns the result.",
+        description: "Propose pushing the current branch instead of running `git push`: the user pushes or declines. Goes to the upstream, or creates \
+the branch on the remote as its upstream. Never forced. Returns the result.",
         schema: || json!({
             "type": "object",
             "properties": {
@@ -604,9 +667,8 @@ Waits for that decision and returns the result.",
     ToolDef {
         name: "diagnostics",
         title: "Errors and warnings",
-        description: "The errors and warnings the language servers report, as the user sees them in the editor (unsaved edits included): \
-in a file or a folder, in the files you changed in this conversation, or in every file that has some. Waits for the servers to catch up \
-after recent edits. Faster than building the project.",
+        description: "The language servers' errors and warnings (unsaved edits included): in a file or folder, in the files you changed, or everywhere. \
+Waits for the servers after recent edits. Faster than building.",
         schema: || json!({ "type": "object", "properties": {
             "path": { "type": "string", "description": "Only this file, or the files in this folder (relative to the project root)." },
             "severity": { "enum": ["error", "warning"], "description": "Only errors, or only warnings. Leave it out for both." },
@@ -616,64 +678,61 @@ after recent edits. Faster than building the project.",
     ToolDef {
         name: "check_file",
         title: "Check your changes",
-        description: "After editing: the problems your changes brought to a file (or to every file you changed in this conversation), \
-once the language servers have looked at the new code. Problems the file already had before you changed it are left out (only counted), \
-so what it lists is yours to fix. Call it after each round of edits, before moving on.",
+        description: "The problems your changes brought to a file, or to every file you changed (without `path`), once the language servers have caught \
+up; problems it had before are only counted. Call it once after a round of edits.",
         schema: || json!({ "type": "object", "properties": { "path": { "type": "string", "description": "The file (relative to the project root). Leave it out for every file you changed." } } }),
     },
     ToolDef {
         name: "go_to_definition",
         title: "Go to definition",
-        description: "Where a symbol is defined, according to the language server: file, line, column and that line's code.",
+        description: "Where a symbol is defined (language server): file, line, column and code.",
         schema: || symbol_schema(false),
     },
     ToolDef {
         name: "find_references",
         title: "Find references",
-        description: "Every place a symbol is used, according to the language server (more precise than text search): file, line, column and code.",
+        description: "Every place a symbol is used (language server; more precise than text search): file, line, column and code.",
         schema: || symbol_schema(false),
     },
     ToolDef {
         name: "rename_symbol",
         title: "Rename a symbol",
-        description: "Rename a symbol everywhere it is used, with the language server's rename (like the editor's), instead of search and replace. \
-The change goes through the editor and into the conversation's changes, which the user reviews; the user may be asked first. Returns the files changed.",
+        description: "Rename a symbol everywhere with the language server, instead of search and replace. The change joins the conversation's changes \
+for review; the user may be asked first. Returns the files changed.",
         schema: || symbol_schema(true),
     },
     ToolDef {
         name: "hover",
         title: "Type and docs",
-        description: "What the language server says about a symbol: its type or signature and its documentation.",
+        description: "A symbol's type or signature and its docs (language server).",
         schema: || symbol_schema(false),
     },
     ToolDef {
         name: "document_symbols",
         title: "File outline",
-        description: "A file's outline from its language server: its types, functions, methods and fields, nested, with their lines. \
-Read it before reading a large file whole, to go straight to the part you need.",
-        schema: || json!({ "type": "object", "properties": { "path": { "type": "string", "description": "The file, relative to the project root (or absolute)." } }, "required": ["path"] }),
+        description: "A file's outline (types, functions, methods, fields, nested, with lines). Read it before reading a large file whole.",
+        schema: || json!({ "type": "object", "properties": { "path": { "type": "string", "description": "Relative to the project root, or absolute." } }, "required": ["path"] }),
     },
     ToolDef {
         name: "go_to_implementation",
         title: "Go to implementations",
-        description: "Where an interface, a trait or an abstract/virtual method is implemented, according to the language server.",
+        description: "Where an interface, trait or abstract/virtual method is implemented (language server).",
         schema: || symbol_schema(false),
     },
     ToolDef {
         name: "go_to_type_definition",
         title: "Go to type definition",
-        description: "Where the type of a variable, parameter or expression is defined (not the variable itself).",
+        description: "Where the type of a variable, parameter or expression is defined.",
         schema: || symbol_schema(false),
     },
     ToolDef {
         name: "call_hierarchy",
         title: "Call hierarchy",
-        description: "Who calls a function or method (`incoming`, the default), or what it calls (`outgoing`), with where: to see what a change \
-to it affects before making it.",
+        description: "Who calls a function or method (`incoming`, the default) or what it calls (`outgoing`): what a change to it affects.",
         schema: || json!({
             "type": "object",
             "properties": {
-                "path": { "type": "string", "description": "The file, relative to the project root (or absolute)." },
+                "path": { "type": "string", "description": "Relative to the project root, or absolute." },
                 "line": { "type": "integer", "minimum": 1, "description": "The line the function's name is on (1-based)." },
                 "symbol": { "type": "string", "description": "The function's name, as written on that line." },
                 "direction": { "enum": ["incoming", "outgoing"] }
@@ -684,44 +743,43 @@ to it affects before making it.",
     ToolDef {
         name: "signature_help",
         title: "Signature help",
-        description: "The signatures (overloads) and parameter docs of the function called on a line, as `symbol(…)`: what to pass it.",
+        description: "The signatures and parameter docs of the function called on a line, as `symbol(…)`.",
         schema: || symbol_schema(false),
     },
     ToolDef {
         name: "workspace_symbols",
         title: "Find symbols",
-        description: "Types, functions and other symbols whose name matches, across the project, with where they are (the language servers' workspace symbols).",
+        description: "Symbols across the project whose name matches, with where they are.",
         schema: || json!({ "type": "object", "properties": { "query": { "type": "string", "description": "A name or part of it." } }, "required": ["query"] }),
     },
     ToolDef {
         name: "code_actions",
         title: "Code actions",
-        description: "The language server's code actions on some lines: quick fixes for the problems there, imports to add, refactors. \
-Apply one with `apply_code_action`.",
+        description: "The language server's code actions on some lines: quick fixes, imports, refactors. Apply one with `apply_code_action`.",
         schema: || lines_schema(false),
     },
     ToolDef {
         name: "apply_code_action",
         title: "Apply a code action",
-        description: "Apply one of the code actions `code_actions` listed for those lines, by its exact title. The change goes through the editor \
-into the conversation's changes; the user may be asked first. Returns the files changed.",
+        description: "Apply a code action `code_actions` listed, by its exact title. The change joins the conversation's changes; the user may be asked \
+first. Returns the files changed.",
         schema: || lines_schema(true),
     },
     ToolDef {
         name: "format_file",
         title: "Format a file",
-        description: "Format a file with the project's formatter (as the editor's Format does). The change joins the conversation's changes.",
-        schema: || json!({ "type": "object", "properties": { "path": { "type": "string", "description": "The file, relative to the project root (or absolute)." } }, "required": ["path"] }),
+        description: "Format a file with the project's formatter. The change joins the conversation's changes.",
+        schema: || json!({ "type": "object", "properties": { "path": { "type": "string", "description": "Relative to the project root, or absolute." } }, "required": ["path"] }),
     },
     ToolDef {
         name: "set_breakpoint",
         title: "Set a breakpoint",
-        description: "Set a breakpoint at a line (replacing one already there), optionally only when a condition holds. \
-It shows in the editor's gutter; running debug sessions pick it up. Returns the breakpoints set.",
+        description: "Set a breakpoint at a line (replacing one there), optionally with a condition. Running debug sessions pick it up. Returns the \
+breakpoints set.",
         schema: || json!({
             "type": "object",
             "properties": {
-                "path": { "type": "string", "description": "The file, relative to the project root (or absolute)." },
+                "path": { "type": "string", "description": "Relative to the project root, or absolute." },
                 "line": { "type": "integer", "minimum": 1, "description": "The line (1-based)." },
                 "condition": { "type": "string", "description": "Stop only when this expression (in the program's language) is true." }
             },
@@ -735,7 +793,7 @@ It shows in the editor's gutter; running debug sessions pick it up. Returns the 
         schema: || json!({
             "type": "object",
             "properties": {
-                "path": { "type": "string", "description": "The file, relative to the project root (or absolute)." },
+                "path": { "type": "string", "description": "Relative to the project root, or absolute." },
                 "line": { "type": "integer", "minimum": 1, "description": "The line (1-based)." },
                 "all": { "type": "boolean", "description": "Remove every breakpoint." }
             }
@@ -744,11 +802,9 @@ It shows in the editor's gutter; running debug sessions pick it up. Returns the 
     ToolDef {
         name: "start_debugging",
         title: "Start debugging",
-        description: "Debug a run target (like the title bar's Debug) or tests (like a test's Debug button), with the breakpoints set. \
-Builds, starts, and waits until it stops at a breakpoint: returns where (stack) and the local variables, \
-or that it ended without stopping. Tests are waited for up to a minute; an app for 15 seconds, since a server stops only once \
-something calls it: then trigger that code (`http_request` returns where the program stops). Give `test_path` or `test_name` for tests, \
-else `target` (or nothing, for the selected target).",
+        description: "Debug a run target or tests with the breakpoints set: builds, starts and waits until it stops, then returns the stack and local \
+variables, or that it ended. Waits up to a minute for tests, 15 seconds for an app (a server stops only once something calls it: \
+trigger that code, e.g. with `http_request`). `test_path` or `test_name` for tests, else `target` (default: the selected one).",
         schema: || json!({
             "type": "object",
             "properties": {
@@ -762,8 +818,8 @@ else `target` (or nothing, for the selected target).",
     ToolDef {
         name: "debug_step",
         title: "Continue or step",
-        description: "Move the paused program on and wait until it stops again: `continue` (to the next breakpoint), `step_over`, `step_in`, \
-`step_out`, or `pause` a running program. Returns the new stack and local variables, or that it ended.",
+        description: "Move the paused program on (`continue` to the next breakpoint, `step_over`, `step_in`, `step_out`) or `pause` it, and wait until \
+it stops. Returns the stack and local variables, or that it ended.",
         schema: || json!({
             "type": "object",
             "properties": { "action": { "type": "string", "enum": ["continue", "step_over", "step_in", "step_out", "pause"], "description": "Default: continue." } }
@@ -772,7 +828,7 @@ else `target` (or nothing, for the selected target).",
     ToolDef {
         name: "debug_evaluate",
         title: "Evaluate an expression",
-        description: "Evaluate an expression in the paused program's current frame (as the debug console does) and return its value and type.",
+        description: "Evaluate an expression in the paused program's current frame: its value and type.",
         schema: || json!({ "type": "object", "properties": { "expression": { "type": "string" } }, "required": ["expression"] }),
     },
     ToolDef {
@@ -784,11 +840,11 @@ else `target` (or nothing, for the selected target).",
     ToolDef {
         name: "show_file",
         title: "Show a file to the user",
-        description: "Open a file in the user's editor at a line (or a range of lines, selected), to point them at something you are talking about.",
+        description: "Open a file in the user's editor at a line (or select a range), to point them at it.",
         schema: || json!({
             "type": "object",
             "properties": {
-                "path": { "type": "string", "description": "The file, relative to the project root (or absolute)." },
+                "path": { "type": "string", "description": "Relative to the project root, or absolute." },
                 "line": { "type": "integer", "minimum": 1, "description": "First line to show (1-based)." },
                 "end_line": { "type": "integer", "minimum": 1, "description": "Last line of the range to select." }
             },
@@ -798,16 +854,16 @@ else `target` (or nothing, for the selected target).",
     ToolDef {
         name: "show_changes",
         title: "Show your changes",
-        description: "Open the review of the files you changed in this conversation as diffs (where the user keeps or undoes each change), at one file if given.",
+        description: "Open the review of the files you changed in this conversation (diffs the user keeps or undoes), at `path` if given.",
         schema: || json!({ "type": "object", "properties": { "path": { "type": "string", "description": "The file to show first." } } }),
     },
     ToolDef {
         name: "read_file",
         title: "Read a file",
-        description: "Reads lines of a file, numbered, as Forge has it (unsaved edits included): from `start_line`, or the last `tail` \
-lines. Use it instead of `head`, `tail`, `sed -n` or `cat` in a shell. Without `lines` it reads 250 lines.",
+        description: "Numbered lines of a file as Forge has it (unsaved edits included): from `start_line`, or the last `tail` lines; 250 unless `lines` \
+says. Instead of `cat`, `head`, `tail` or `sed -n`.",
         schema: || json!({ "type": "object", "properties": {
-            "path": { "type": "string", "description": "The file, relative to the project root (or absolute)." },
+            "path": { "type": "string", "description": "Relative to the project root, or absolute." },
             "start_line": { "type": "integer", "minimum": 1, "description": "The first line to read (1-based)." },
             "lines": { "type": "integer", "minimum": 1, "maximum": 2000, "description": "How many lines (default 250)." },
             "tail": { "type": "integer", "minimum": 1, "maximum": 2000, "description": "Read the last this many lines instead." }
@@ -816,8 +872,8 @@ lines. Use it instead of `head`, `tail`, `sed -n` or `cat` in a shell. Without `
     ToolDef {
         name: "search",
         title: "Search the project",
-        description: "Searches the project's files for text or a regex with Forge's search (the Search panel's): unsaved edits included, \
-files git ignores and the ones kept from agents left out. Answers `path:line: text` like grep. Use it instead of `grep`, `rg` or `find` in a shell.",
+        description: "Search the project for text or a regex (unsaved edits included; git-ignored files and those kept from agents left out). Answers \
+`path:line: text` like grep. Instead of `grep`, `rg` or `find`.",
         schema: || json!({ "type": "object", "properties": {
             "query": { "type": "string", "description": "The text to find, or a regex when `regex` is true." },
             "regex": { "type": "boolean", "description": "`query` is a regular expression (default false)." },
@@ -833,11 +889,10 @@ files git ignores and the ones kept from agents left out. Answers `path:line: te
     ToolDef {
         name: "git_history",
         title: "Search git history",
-        description: "Reads the repository's history, without changing anything. `action`: `log` (commits, of `path` if given, following \
-renames; filter by `author`, `since`, `message`), `changes` (commits that added or removed `text`, or whose changed lines match `regex`; \
-`patch` for their diffs), `show` (a `commit`: message and diff, of `path` if given; `stat_only` for the files), `file_at` (`path` as it \
-was at `commit`), `blame` (who last changed each line of `path`, `start_line`-`end_line`), `diff` (between `from` and `to`, or `from` and \
-the working tree, or the uncommitted changes; `stat_only` for the files). Use it instead of git commands in a shell.",
+        description: "The repository's history, read-only. `action`: `log` (commits, of `path` if given), `changes` (commits that added or removed \
+`text`, or whose changed lines match `regex`), `show` (a `commit`), `file_at` (`path` at `commit`), `blame` (`path`, \
+`start_line`-`end_line`), `diff` (`from` to `to`, `from` to the working tree, or the uncommitted changes). Instead of git commands \
+in a shell.",
         schema: || json!({ "type": "object", "properties": {
             "action": { "type": "string", "enum": ["log", "changes", "show", "file_at", "blame", "diff"], "description": "Default `log`." },
             "path": { "type": "string", "description": "A file or folder, relative to the project root." },
@@ -860,24 +915,22 @@ the working tree, or the uncommitted changes; `stat_only` for the files). Use it
     ToolDef {
         name: "run_command",
         title: "Run a command",
-        description: "Runs a shell command in a terminal of Forge's that the user watches live in this conversation, and returns its exit \
-code and output (the end of it, if long) once it ends. Use it for builds, installs, scripts, migrations and anything that takes a while \
-(your own shell tool only shows the user the output at the end). The user's permission settings apply, as for your other commands.",
+        description: "Run a shell command in a Forge terminal the user watches live; returns the exit code and output (its end, if long). For builds, \
+installs, scripts and anything slow. The user's permission settings apply.",
         schema: || json!({ "type": "object", "properties": {
             "command": { "type": "string", "description": "The command line, run by the user's shell." },
             "cwd": { "type": "string", "description": "Where to run it, relative to the project root (default: the root)." },
             "timeout_seconds": { "type": "integer", "minimum": 1, "maximum": 3600, "description": "Stop it after this long (default 600)." },
-            "tail": { "type": "integer", "minimum": 1, "description": "Pass on only the last this many lines of the output (instead of `| tail`)." },
-            "head": { "type": "integer", "minimum": 1, "description": "Pass on only the first this many lines of the output (instead of `| head`)." },
-            "filter": { "type": "string", "description": "Pass on only the output lines matching this regex (instead of `| grep`); with `tail` or `head`, of those." }
+            "tail": { "type": "integer", "minimum": 1, "description": "Only the last this many lines (instead of `| tail`)." },
+            "head": { "type": "integer", "minimum": 1, "description": "Only the first this many lines (instead of `| head`)." },
+            "filter": { "type": "string", "description": "Only the lines matching this regex (instead of `| grep`); `tail` or `head` then apply to those." }
         }, "required": ["command"] }),
     },
     ToolDef {
         name: "forge_settings",
         title: "Forge's settings",
-        description: "Looks up Forge's settings (the editor's, the terminal's, git, languages, .NET, agents, each extension's…), as the Settings tab \
-has them: each one's key, description, type or allowed values, default and current value, and the file it is in. Search by words \
-(`font size terminal`), or list a whole page with `page`. Use it before proposing changes with `change_settings`.",
+        description: "Look up Forge's settings as the Settings tab has them (key, description, type or values, default, current value, file): by words \
+(`font size terminal`) or a whole `page`. Use it before `change_settings`.",
         schema: || json!({ "type": "object", "properties": {
             "query": { "type": "string", "description": "Words that the setting's key, title or description contain." },
             "page": { "type": "string", "description": "Only this page (its id, as results show it)." }
@@ -886,9 +939,8 @@ has them: each one's key, description, type or allowed values, default and curre
     ToolDef {
         name: "change_settings",
         title: "Change settings",
-        description: "Proposes changes to Forge's settings: the user sees each one (before → after) and applies or discards them. They take \
-effect at once. `key` as `forge_settings` shows it; `value: null` puts the default back. Agents' own setup (which agents run, their \
-permissions and MCP servers) is the user's to change: don't propose it.",
+        description: "Propose changes to Forge's settings; the user applies or discards them, and they take effect at once. `key` as `forge_settings` \
+shows it; `value: null` restores the default. Don't propose agents' own setup (which agents run, their permissions, MCP servers).",
         schema: || json!({ "type": "object", "properties": {
             "changes": { "type": "array", "items": { "type": "object", "properties": {
                 "key": { "type": "string" },
@@ -900,17 +952,15 @@ permissions and MCP servers) is the user's to change: don't propose it.",
     ToolDef {
         name: "forge_keybindings",
         title: "Key bindings",
-        description: "What keys do in Forge (and in which context), or which keys run an action: give `keys` (`cmd-shift-p`, `cmd-k cmd-t`; \
-`secondary` is cmd on macOS and ctrl elsewhere) or words of an action's name (`action`: `minimap`, `terminal::Toggle`). Actions without \
-keys are listed too.",
+        description: "What keys do in Forge (and where), or which keys run an action: `keys` (`cmd-shift-p`, `cmd-k cmd-t`; `secondary` is cmd on macOS, \
+ctrl elsewhere) or words of an action's name (`action`: `minimap`, `terminal::Toggle`).",
         schema: || json!({ "type": "object", "properties": { "keys": { "type": "string" }, "action": { "type": "string" } } }),
     },
     ToolDef {
         name: "change_keybinding",
         title: "Change a key binding",
-        description: "Proposes a key binding for the user's keymap.json: `keys` run `action` (with `args`, if it takes any) where `context` \
-holds (`Editor`, `Workspace`, `Terminal`; everywhere when left out), or do nothing there with `action: null`. The user applies or \
-discards it; it takes effect at once.",
+        description: "Propose a binding for the user's keymap.json: `keys` run `action` (with `args`) where `context` holds (`Editor`, `Workspace`, \
+`Terminal`; everywhere if left out); `action: null` unbinds. The user applies or discards it.",
         schema: || json!({ "type": "object", "properties": {
             "keys": { "type": "string" },
             "action": { "type": ["string", "null"], "description": "The action's name, as `forge_keybindings` shows it; null to unbind." },
@@ -921,8 +971,8 @@ discards it; it takes effect at once.",
     ToolDef {
         name: "forge_guide",
         title: "Forge's guide",
-        description: "Forge's own documentation: how its features work and where they are set up (agents, threads, tests, debugging, git, \
-.NET, HTTP files, extensions…). Without `topic`, its sections; with one, the sections about it.",
+        description: "Forge's documentation (agents, threads, tests, debugging, git, .NET, HTTP files, extensions…): its sections, or those about \
+`topic`.",
         schema: || json!({ "type": "object", "properties": { "topic": { "type": "string" } } }),
     },
 ];
@@ -1056,6 +1106,33 @@ mod tests {
     }
 
     #[test]
+    fn agents_get_the_guide_once() {
+        use crate::agent_setup::AgentKind;
+        let root = tempfile::tempdir().unwrap();
+        // Claude: the whole guide in its system prompt, none of it again in the first message.
+        let meta = session_meta(None, false);
+        let prompt = meta["systemPrompt"]["append"].as_str().unwrap().to_string();
+        assert!(prompt.contains("mcp__forge__run_command") && prompt.contains("`start_debugging`") && prompt.contains("`ask_user`"), "{prompt}");
+        assert!(!prompt.contains("You are working inside Forge"), "not the shell part twice");
+        assert_eq!(first_message_instructions(root.path(), &AgentKind::Claude, true), None);
+        assert_eq!(first_message_instructions(root.path(), &AgentKind::Claude, false), None, "the `_meta` reaches a remote host too");
+        // Codex: the guide as developer instructions; the project's part, which the server's
+        // instructions carry, with the first message.
+        assert_eq!(meta["jetbrains"]["air"]["customInstructions"], INSTRUCTIONS);
+        let codex = first_message_instructions(root.path(), &AgentKind::Codex, true).unwrap();
+        assert!(codex.contains("keeps them from agents") && !codex.contains("`run_command`"), "{codex}");
+        // Copilot: the guide in its instructions file and the server's instructions.
+        assert_eq!(first_message_instructions(root.path(), &AgentKind::Copilot, true), None);
+        let opencode = first_message_instructions(root.path(), &AgentKind::OpenCode, true).unwrap();
+        assert!(opencode.contains("keeps them from agents") && !opencode.contains("`run_command`"), "{opencode}");
+        // Without their files (a remote project), and for the others: the whole guide.
+        for (kind, prepared) in [(AgentKind::Copilot, false), (AgentKind::OpenCode, false), (AgentKind::Gemini, true), (AgentKind::Antigravity, true), (AgentKind::Other, true)] {
+            assert_eq!(first_message_instructions(root.path(), &kind, prepared), Some(instructions(root.path())), "{kind:?}");
+        }
+        assert!(INSTRUCTIONS.starts_with("You are working inside Forge") && INSTRUCTIONS.ends_with("tell them with `notify`."));
+    }
+
+    #[test]
     fn refuses_web_pages() {
         assert!(origin_allowed(None), "agents send no Origin");
         assert!(origin_allowed(Some("http://localhost:5173")) && origin_allowed(Some("http://127.0.0.1")) && origin_allowed(Some("null")));
@@ -1152,4 +1229,3 @@ mod tests {
         assert_eq!(status, "HTTP/1.1 404 Not Found");
     }
 }
-

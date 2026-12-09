@@ -478,6 +478,10 @@ pub struct Thread {
     mcp_counted: std::collections::HashSet<String>,
     /// The session got Forge's tools.
     forge_tools: bool,
+    /// Which agent the thread runs (from its command), and whether Forge set it up
+    /// (`agent_setup::prepare`: not on a remote project's host), for what it already got.
+    agent_kind: crate::agent_setup::AgentKind,
+    agent_prepared: bool,
     /// Already told the user the agent isn't signed in (once per connection).
     warned_auth: bool,
     /// Login methods the connected agent offers (from `initialize`).
@@ -704,6 +708,8 @@ impl Thread {
             mcp_calls: HashMap::new(),
             mcp_counted: Default::default(),
             forge_tools: false,
+            agent_kind: crate::agent_setup::AgentKind::Other,
+            agent_prepared: false,
             warned_auth: false,
             auth_methods: vec![],
             retry_prompt: None,
@@ -1009,8 +1015,10 @@ impl Thread {
         let host_command = host.as_ref().map(|host| host.agent_command(cx));
         let host_port = self.host_port.clone();
         let is_remote = host.is_some();
+        self.agent_kind = crate::agent_setup::kind(&spec);
+        self.agent_prepared = host.is_none();
         // The user's own hooks for Claude's shell tool may change the commands Forge's hook does.
-        let other_shell_hooks = match crate::agent_setup::kind(&spec) {
+        let other_shell_hooks = match self.agent_kind {
             crate::agent_setup::AgentKind::Claude if host.is_none() => crate::shell_guard::other_shell_hooks(crate::agent_setup::dirs_home().as_deref(), &self.root),
             _ => vec![],
         };
@@ -1252,7 +1260,9 @@ impl Thread {
         let (mut labels, mut blocks, extras) = self.prompt_parts(&text, active.as_ref(), images, cx);
         let rules = (!self.rules_sent).then(|| crate::rules::load(<dyn fs::Fs>::global(cx), self.disk(cx), self.root.clone(), crate::rules::user_file(), self.instructions_files()));
         if !self.rules_sent && self.forge_tools {
-            blocks.push(json!({ "type": "text", "text": crate::forge_mcp::instructions(&self.root) }));
+            if let Some(text) = crate::forge_mcp::first_message_instructions(&self.root, &self.agent_kind, self.agent_prepared) {
+                blocks.push(json!({ "type": "text", "text": text }));
+            }
         }
         if let Some(summary) = self.handoff_context.take() {
             blocks.push(json!({ "type": "text", "text": summary }));
