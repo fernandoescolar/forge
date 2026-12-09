@@ -153,7 +153,7 @@ function indexEntry({ data, platforms, target }, repo) {
 }
 
 function sh(cmd, args, options = {}) {
-  return execFileSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], ...options }).trim();
+  return execFileSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], ...options })?.trim() ?? '';
 }
 
 function publish(packed) {
