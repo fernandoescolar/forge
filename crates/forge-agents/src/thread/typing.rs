@@ -15,7 +15,7 @@ use gpui::{Context, Entity, Window};
 use markdown::Markdown;
 use serde_json::Value;
 
-use super::{Entry, Thread, without_think_tags};
+use super::{Entry, Thread, without_wrapper_tags};
 
 /// How often the next piece of text is let out.
 const TICK: Duration = Duration::from_millis(30);
@@ -82,7 +82,7 @@ impl Thread {
             }
             // Tags are whole in a chunk but may not be in its pieces.
             if u.get("sessionUpdate").and_then(Value::as_str) == Some("agent_message_chunk") {
-                set_text(&mut u, without_think_tags(&text));
+                set_text(&mut u, without_wrapper_tags(&text));
             }
         } else if self.typing.backlog.is_empty() {
             self.apply_update(u, window, cx);

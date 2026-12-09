@@ -1870,12 +1870,20 @@ impl Thread {
             },
             kind @ ("agent_message_chunk" | "agent_thought_chunk") => {
                 let thought = kind == "agent_thought_chunk";
-                let text = if thought { text } else { without_think_tags(&text) };
+                let text = if thought { text } else { without_wrapper_tags(&text) };
                 if text.is_empty() {
                     return;
                 }
                 match self.entries.last() {
-                    Some(Entry::Agent(md)) if !thought => md.update(cx, |m, cx| m.append(&text, cx)),
+                    Some(Entry::Agent(md)) if !thought => md.update(cx, |m, cx| {
+                        // A tag split across chunks shows up whole only once joined.
+                        if completes_wrapper_tag(m.source(), &text) {
+                            let joined = without_wrapper_tags(&format!("{}{text}", m.source()));
+                            m.replace(joined, cx);
+                        } else {
+                            m.append(&text, cx);
+                        }
+                    }),
                     Some(Entry::Thought(md)) if thought => md.update(cx, |m, cx| m.append(&text, cx)),
                     _ => {
                         let languages = self.languages.clone();
@@ -2170,20 +2178,38 @@ fn plan_items(entries: Option<&Value>) -> Vec<(String, String)> {
         .unwrap_or_default()
 }
 
-/// `text` without stray `<think>` and `</think>` tags: a local model run with its thinking
-/// off (Nemotron, Qwen) still emits the closing tag now and then, and neither the server
-/// nor the agent takes it out. Thinking that does come between the tags is kept (the
-/// tags are single tokens, so a chunk has them whole).
-fn without_think_tags(text: &str) -> String {
-    if !text.contains("think>") {
+/// Tags some agents wrap their answer in that aren't Markdown and would show as text.
+const WRAPPER_TAGS: [&str; 4] = ["<think>", "</think>", "<final_answer>", "</final_answer>"];
+
+/// `text` without stray wrapper tags. A local model run with its thinking off (Nemotron,
+/// Qwen) still emits `</think>` now and then, and Copilot's models wrap their last answer
+/// in `<final_answer>`; neither the server nor the agent takes them out. What comes
+/// between the tags is kept.
+fn without_wrapper_tags(text: &str) -> String {
+    if !text.contains('<') {
         return text.to_string();
     }
-    text.replace("<think>", "").replace("</think>", "")
+    WRAPPER_TAGS.iter().fold(text.to_string(), |text, tag| text.replace(tag, ""))
+}
+
+/// Whether appending `text` to `source` completes a wrapper tag, maybe one split across
+/// chunks (the start of it already in `source`).
+fn completes_wrapper_tag(source: &str, text: &str) -> bool {
+    if !text.contains('>') {
+        return false;
+    }
+    let longest = WRAPPER_TAGS.iter().map(|t| t.len()).max().unwrap_or(0);
+    let mut start = source.len().saturating_sub(longest);
+    while !source.is_char_boundary(start) {
+        start -= 1;
+    }
+    let tail = format!("{}{text}", &source[start..]);
+    WRAPPER_TAGS.iter().any(|tag| tail.contains(tag))
 }
 
 #[cfg(test)]
 mod plan_tests {
-    use super::{CHECKLIST_PLAN, Entry, remove_plan, set_plan, without_think_tags};
+    use super::{CHECKLIST_PLAN, Entry, completes_wrapper_tag, remove_plan, set_plan, without_wrapper_tags};
 
     fn plan(step: &str) -> Vec<(String, String)> {
         vec![(step.into(), "pending".into())]
@@ -2216,10 +2242,21 @@ mod plan_tests {
         assert!(!matches!(entries.last(), Some(Entry::Plan(..))));
     }
     #[test]
-    fn drops_stray_think_tags() {
-        assert_eq!(without_think_tags("</think>\n\nThe tests fail in Cart."), "\n\nThe tests fail in Cart.");
-        assert_eq!(without_think_tags("<think>a plan</think>done"), "a plandone", "what was thought stays");
-        assert_eq!(without_think_tags("I think so."), "I think so.");
+    fn drops_stray_wrapper_tags() {
+        assert_eq!(without_wrapper_tags("</think>\n\nThe tests fail in Cart."), "\n\nThe tests fail in Cart.");
+        assert_eq!(without_wrapper_tags("<think>a plan</think>done"), "a plandone", "what was thought stays");
+        assert_eq!(without_wrapper_tags("I think so."), "I think so.");
+        assert_eq!(without_wrapper_tags("<final_answer>\nAll green.\n</final_answer>"), "\nAll green.\n");
+        assert_eq!(without_wrapper_tags("a < b > c"), "a < b > c");
+    }
+
+    #[test]
+    fn sees_tags_split_across_chunks() {
+        assert!(completes_wrapper_tag("Done.\n</final_", "answer>"));
+        assert!(completes_wrapper_tag("", "<final_answer>"));
+        assert!(!completes_wrapper_tag("<final_", "answer"));
+        assert!(!completes_wrapper_tag("a <b", "> c"));
+        assert!(completes_wrapper_tag("ñandú</fi", "nal_answer>"), "a tail that starts mid-character");
     }
 
 }
