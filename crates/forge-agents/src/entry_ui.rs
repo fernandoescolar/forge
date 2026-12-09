@@ -30,9 +30,15 @@ pub(crate) fn chat_markdown(md: &gpui::Entity<markdown::Markdown>, ix: usize, wi
         wrap_button_visibility: markdown::WrapButtonVisibility::Hidden,
         border: false,
     });
+    with_copy_menu(gpui::ElementId::NamedInteger("chat-markdown-menu".into(), md.entity_id().as_u64()), md, "Copy Message", true, div().min_w_0().debug_selector(move || format!("chat-markdown-{ix}")).child(element))
+}
+
+/// `element`, showing `md`, with the right-click menu that copies the selection (also as
+/// Markdown, with `as_markdown`) or all of it (`whole`).
+fn with_copy_menu(id: gpui::ElementId, md: &gpui::Entity<markdown::Markdown>, whole: &'static str, as_markdown: bool, element: gpui::Div) -> AnyElement {
     let md = md.clone();
-    ui::right_click_menu(("chat-markdown-menu", ix))
-        .trigger(move |_, _, _| div().min_w_0().debug_selector(move || format!("chat-markdown-{ix}")).child(element))
+    ui::right_click_menu(id)
+        .trigger(move |_, _, _| element)
         .menu(move |window, cx| {
             let focus = window.focused(cx);
             let md = md.clone();
@@ -41,16 +47,115 @@ pub(crate) fn chat_markdown(md: &gpui::Entity<markdown::Markdown>, ix: usize, wi
                 let link = markdown.context_menu_link().cloned();
                 let selected_text = markdown.context_menu_selected_text().cloned();
                 let selected_markdown = markdown.context_menu_selected_markdown().cloned();
-                let whole = markdown.source().clone();
+                let all = markdown.source().clone();
                 let copy = |text: SharedString| move |_: &mut Window, cx: &mut App| cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.to_string()));
                 menu.when_some(focus, |menu, focus| menu.context(focus))
                     .when_some(link, |menu, url| menu.entry("Copy Link", None, copy(url)).separator())
                     .when_some(selected_text, |menu, text| menu.entry("Copy", Some(Box::new(markdown::Copy)), copy(text)))
-                    .when_some(selected_markdown, |menu, text| menu.entry("Copy as Markdown", Some(Box::new(markdown::CopyAsMarkdown)), copy(text)))
-                    .entry("Copy Message", None, copy(whole))
+                    .when_some(selected_markdown.filter(|_| as_markdown), |menu, text| menu.entry("Copy as Markdown", Some(Box::new(markdown::CopyAsMarkdown)), copy(text)))
+                    .entry(whole, None, copy(all))
             })
         })
         .into_any_element()
+}
+
+/// Text in a card that selects with the mouse and copies with ⌘C or the right-click menu,
+/// as messages do; styled like a `Label`. Shown as plain text (only links stand out), and
+/// kept, with its selection, while it stays on screen under the same `id`.
+#[derive(gpui::IntoElement)]
+pub(crate) struct Text {
+    id: SharedString,
+    text: SharedString,
+    size: LabelSize,
+    color: Color,
+    weight: Option<FontWeight>,
+    buffer_font: bool,
+    strikethrough: bool,
+}
+
+impl Text {
+    /// `id`: unique in the thread view, as `{entry}-{part}`.
+    pub(crate) fn new(id: impl Into<SharedString>, text: impl Into<SharedString>) -> Self {
+        Self { id: id.into(), text: text.into(), size: LabelSize::Default, color: Color::Default, weight: None, buffer_font: false, strikethrough: false }
+    }
+
+    pub(crate) fn size(mut self, size: LabelSize) -> Self {
+        self.size = size;
+        self
+    }
+
+    pub(crate) fn color(mut self, color: Color) -> Self {
+        self.color = color;
+        self
+    }
+
+    pub(crate) fn weight(mut self, weight: FontWeight) -> Self {
+        self.weight = Some(weight);
+        self
+    }
+
+    pub(crate) fn buffer_font(mut self) -> Self {
+        self.buffer_font = true;
+        self
+    }
+
+    pub(crate) fn strikethrough(mut self) -> Self {
+        self.strikethrough = true;
+        self
+    }
+}
+
+impl gpui::RenderOnce for Text {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let text = self.text.clone();
+        let md = window.use_keyed_state(SharedString::from(format!("entry-text-{}", self.id)), cx, |_, cx| markdown::Markdown::new_text(text, cx));
+        if md.read(cx).source() != &self.text {
+            let text = self.text.clone();
+            md.update(cx, |md, cx| md.replace(text, cx));
+        }
+        let size = match self.size {
+            LabelSize::Large => ui::TextSize::Large.rems(cx),
+            LabelSize::Default => ui::TextSize::Default.rems(cx),
+            LabelSize::Small => ui::TextSize::Small.rems(cx),
+            LabelSize::XSmall => ui::TextSize::XSmall.rems(cx),
+            LabelSize::Custom(size) => size,
+        };
+        let mut base = window.text_style();
+        base.font_size = size.into();
+        base.color = self.color.color(cx);
+        if self.buffer_font {
+            let font = theme::theme_settings(cx).buffer_font(cx).clone();
+            base.font_family = font.family;
+            base.font_fallbacks = font.fallbacks;
+            base.font_features = font.features;
+            base.font_weight = font.weight;
+        }
+        if let Some(weight) = self.weight {
+            base.font_weight = weight;
+        }
+        if self.strikethrough {
+            base.strikethrough = Some(gpui::StrikethroughStyle { thickness: px(1.), color: Some(base.color) });
+        }
+        // While it is parsed (a frame, when it shows or changes), the same text unselectable,
+        // so the card doesn't jump.
+        if md.read(cx).is_parsing() {
+            let mut label = Label::new(self.text).size(self.size).color(self.color);
+            if let Some(weight) = self.weight {
+                label = label.weight(weight);
+            }
+            if self.buffer_font {
+                label = label.buffer_font(cx);
+            }
+            if self.strikethrough {
+                label = label.strikethrough();
+            }
+            return div().min_w_0().child(label).into_any_element();
+        }
+        let style = MarkdownStyle { paragraph_line_height: base.line_height, base_text_style: base, paragraph_spacing: px(0.), ..MarkdownStyle::themed(MarkdownFont::Agent, window, cx) };
+        let element = MarkdownElement::new(md.clone(), style);
+        let id = self.id.clone();
+        with_copy_menu(SharedString::from(format!("entry-text-menu-{}", self.id)).into(), &md, "Copy Text", false, div().min_w_0().debug_selector(move || format!("entry-text-{id}")).child(element))
+    }
 }
 
 /// One entry of a thread, laid out as part of a full-width document.
@@ -125,11 +230,11 @@ pub(crate) fn render_entry(thread: &Thread, handle: &WeakEntity<Thread>, ix: usi
             // Written in Markdown, as messages to agents often are, and shown so.
             .child(match user_markdown {
                 Some(md) => chat_markdown(md, ix, window, cx),
-                None => wrapping(Label::new(text.clone())).into_any_element(),
+                None => wrapping(Text::new(format!("{ix}-message"), text.clone())).into_any_element(),
             })
             .when(!context.is_empty(), |el| {
-                el.child(h_flex().gap_2().flex_wrap().children(context.iter().map(|c| {
-                    h_flex().gap_0p5().child(Icon::new(IconName::File).size(IconSize::XSmall).color(Color::Muted)).child(Label::new(c.clone()).size(LabelSize::Small).color(Color::Muted))
+                el.child(h_flex().gap_2().flex_wrap().children(context.iter().enumerate().map(|(ci, c)| {
+                    h_flex().gap_0p5().child(Icon::new(IconName::File).size(IconSize::XSmall).color(Color::Muted)).child(Text::new(format!("{ix}-context-{ci}"), c.clone()).size(LabelSize::Small).color(Color::Muted))
                 })))
             })
             .into_any_element(),
@@ -173,12 +278,12 @@ pub(crate) fn render_entry(thread: &Thread, handle: &WeakEntity<Thread>, ix: usi
                         .gap_2()
                         .items_start()
                         .child(if waiting { Icon::new(IconName::Warning).size(IconSize::Small).color(Color::Warning) } else { Icon::new(icon).size(IconSize::Small).color(color) })
-                        .child(wrapping(Label::new(title.clone()).size(LabelSize::Small)))
+                        .child(wrapping(Text::new(format!("{ix}-title"), title.clone()).size(LabelSize::Small)))
                         .when_some((!kind.is_empty()).then(|| kind.clone()), |el, k| el.child(div().flex_none().child(Label::new(k).size(LabelSize::XSmall).color(Color::Muted)))),
                 )
                 // The command on its own line under what it is for, whole.
-                .when_some(command.clone(), |el, c| el.child(div().pl_6().child(wrapping(Label::new(c).size(LabelSize::XSmall).color(Color::Muted).buffer_font(cx)))))
-                .when_some(detail.clone().filter(|_| terminal_view.is_none()), |el, d| el.child(Label::new(d).size(LabelSize::XSmall).color(Color::Muted).buffer_font(cx)))
+                .when_some(command.clone(), |el, c| el.child(div().pl_6().child(wrapping(Text::new(format!("{ix}-command"), c).size(LabelSize::XSmall).color(Color::Muted).buffer_font()))))
+                .when_some(detail.clone().filter(|_| terminal_view.is_none()), |el, d| el.child(Text::new(format!("{ix}-detail"), d).size(LabelSize::XSmall).color(Color::Muted).buffer_font()))
                 .when_some(terminal_view, |el, view| el.child(div().mt_1().rounded_sm().overflow_hidden().child(view)))
                 .children(diffs.iter().chain(permission_diffs).map(|d| render_diff(thread, handle, d, cx)))
                 .when_some(permission, |el, (request_id, options, resolved, _)| el.child(render_permission_answer(handle, request_id, options, resolved.as_deref())))
@@ -191,13 +296,13 @@ pub(crate) fn render_entry(thread: &Thread, handle: &WeakEntity<Thread>, ix: usi
             .rounded_md()
             .bg(colors.surface_background)
             .child(Label::new(if id.starts_with("plan:") { "Subagent's plan" } else { "Plan" }).size(LabelSize::Small).weight(FontWeight::BOLD))
-            .children(items.iter().map(|(text, status)| {
+            .children(items.iter().enumerate().map(|(pi, (text, status))| {
                 let (icon, color) = match status.as_str() {
                     "completed" => (IconName::Check, Color::Success),
                     "in_progress" => (IconName::ArrowRight, Color::Accent),
                     _ => (IconName::Circle, Color::Muted),
                 };
-                h_flex().gap_2().items_start().child(Icon::new(icon).size(IconSize::XSmall).color(color)).child(wrapping(Label::new(text.clone()).size(LabelSize::Small).color(if status == "completed" { Color::Muted } else { Color::Default })))
+                h_flex().gap_2().items_start().child(Icon::new(icon).size(IconSize::XSmall).color(color)).child(wrapping(Text::new(format!("{ix}-plan-{pi}"), text.clone()).size(LabelSize::Small).color(if status == "completed" { Color::Muted } else { Color::Default })))
             }))
             .into_any_element(),
         Entry::Permission { request_id, tool_call_id, title, options, resolved, diffs } => {
@@ -219,7 +324,7 @@ pub(crate) fn render_entry(thread: &Thread, handle: &WeakEntity<Thread>, ix: usi
                         .gap_2()
                         .items_start()
                         .child(Icon::new(if resolved.is_none() { IconName::Warning } else { IconName::Check }).size(IconSize::Small).color(if resolved.is_none() { Color::Warning } else { Color::Muted }))
-                        .child(wrapping(Label::new(title.clone()).size(LabelSize::Small))),
+                        .child(wrapping(Text::new(format!("{ix}-title"), title.clone()).size(LabelSize::Small))),
                 )
                 .children(diffs.iter().map(|d| render_diff(thread, handle, d, cx)))
                 .child(render_permission_answer(handle, request_id, options, resolved.as_deref()))
@@ -295,7 +400,7 @@ pub(crate) fn render_entry(thread: &Thread, handle: &WeakEntity<Thread>, ix: usi
                 let when = session.updated.as_deref().map(|u| u.chars().take(16).collect::<String>().replace('T', " "));
                 h_flex()
                     .gap_2()
-                    .child(div().flex_1().min_w_0().child(Label::new(title.clone().unwrap_or_else(|| "Untitled session".into())).size(LabelSize::Small).truncate()))
+                    .child(wrapping(Text::new(format!("{ix}-session-{si}"), title.clone().unwrap_or_else(|| "Untitled session".into())).size(LabelSize::Small)))
                     .children(when.map(|w| Label::new(w).size(LabelSize::XSmall).color(Color::Muted)))
                     .child(
                         Button::new(("open-agent-session", ix * 100 + si), "Open")
@@ -315,7 +420,7 @@ pub(crate) fn render_entry(thread: &Thread, handle: &WeakEntity<Thread>, ix: usi
                 Color::Success => IconName::Check,
                 _ => IconName::Info,
             }).size(IconSize::XSmall).color(*color))
-            .child(wrapping(Label::new(text.clone()).size(LabelSize::Small).color(*color)))
+            .child(wrapping(Text::new(format!("{ix}-system"), text.clone()).size(LabelSize::Small).color(*color)))
             .into_any_element(),
         Entry::Check(None) => h_flex()
             .gap_1()
@@ -339,7 +444,7 @@ pub(crate) fn render_entry(thread: &Thread, handle: &WeakEntity<Thread>, ix: usi
                 AuthState::Waiting => v_flex().gap_1().child(Label::new("Choose how to sign in. The login runs here, in an embedded terminal.").size(LabelSize::Small).color(Color::Muted)).child(buttons).into_any_element(),
                 AuthState::Running(m) => Label::new(format!("{m}: follow the steps below (a browser window may open).")).size(LabelSize::Small).color(Color::Accent).into_any_element(),
                 AuthState::Done => Label::new("✓ Signed in").size(LabelSize::Small).color(Color::Success).into_any_element(),
-                AuthState::Failed(err) => v_flex().gap_1().child(Label::new(format!("Sign-in failed: {err}")).size(LabelSize::Small).color(Color::Error)).child(buttons).into_any_element(),
+                AuthState::Failed(err) => v_flex().gap_1().child(Text::new(format!("{ix}-auth-error"), format!("Sign-in failed: {err}")).size(LabelSize::Small).color(Color::Error)).child(buttons).into_any_element(),
             };
             v_flex()
                 .gap_1()
@@ -365,7 +470,7 @@ pub(crate) fn render_permission_answer(handle: &WeakEntity<Thread>, request_id: 
             .pt_1()
             .gap_1()
             .child(Icon::new(if allowed { IconName::Check } else { IconName::Close }).size(IconSize::XSmall).color(if allowed { Color::Success } else { Color::Muted }))
-            .child(wrapping(Label::new(answer.to_string()).size(LabelSize::XSmall).color(Color::Muted)))
+            .child(wrapping(Text::new(format!("perm-{request_id}-answer"), answer.to_string()).size(LabelSize::XSmall).color(Color::Muted)))
             .into_any_element();
     }
     let mut row = h_flex().pt_1().gap_1().flex_wrap();
@@ -407,15 +512,15 @@ fn render_commit(thread: &Thread, handle: &WeakEntity<Thread>, ix: usize, messag
         Origin::Tool => "The agent proposes a commit",
         Origin::Command => "The agent tried to run git commit; make it from here",
     };
-    let file_rows = files.iter().map(|f| {
+    let file_rows = files.iter().enumerate().map(|(fi, f)| {
         let shown = f.strip_prefix(&root).unwrap_or(f).to_string_lossy().into_owned();
-        h_flex().gap_1().child(Icon::new(IconName::File).size(IconSize::XSmall).color(Color::Muted)).child(wrapping(Label::new(shown).size(LabelSize::Small).buffer_font(cx)))
+        h_flex().gap_1().child(Icon::new(IconName::File).size(IconSize::XSmall).color(Color::Muted)).child(wrapping(Text::new(format!("{ix}-file-{fi}"), shown).size(LabelSize::Small).buffer_font()))
     });
     let footer = match state {
         CommitState::Committed { sha, .. } => h_flex()
             .gap_1()
             .child(Icon::new(IconName::Check).size(IconSize::XSmall).color(Color::Success))
-            .child(Label::new(format!("Committed as {}", short(sha))).size(LabelSize::Small).color(Color::Success))
+            .child(Text::new(format!("{ix}-committed"), format!("Committed as {}", short(sha))).size(LabelSize::Small).color(Color::Success))
             .into_any_element(),
         CommitState::Declined => Label::new("→ Declined").size(LabelSize::Small).color(Color::Muted).into_any_element(),
         CommitState::Committing => Label::new("Committing…").size(LabelSize::Small).color(Color::Muted).into_any_element(),
@@ -474,11 +579,11 @@ fn render_commit(thread: &Thread, handle: &WeakEntity<Thread>, ix: usize, messag
         .border_color(if open { cx.theme().status().info_border } else { colors.border })
         .when(open, |el| el.bg(cx.theme().status().info_background))
         .child(h_flex().gap_2().child(Icon::new(IconName::GitCommit).size(IconSize::Small).color(if open { Color::Info } else { Color::Muted })).child(wrapping(Label::new(headline).size(LabelSize::Small))))
-        .child(div().px_2().py_1().rounded_sm().border_1().border_color(colors.border).bg(colors.editor_background).child(Label::new(shown_message).size(LabelSize::Small).buffer_font(cx)))
+        .child(div().px_2().py_1().rounded_sm().border_1().border_color(colors.border).bg(colors.editor_background).child(Text::new(format!("{ix}-message"), shown_message).size(LabelSize::Small).buffer_font()))
         .child(v_flex().gap_0p5().children(file_rows))
         .children(signoff_row)
         .when_some(if let CommitState::Failed(e) = state { Some(e.clone()) } else { None }, |el, e| {
-            el.child(h_flex().gap_1().items_start().child(Icon::new(IconName::XCircle).size(IconSize::XSmall).color(Color::Error)).child(wrapping(Label::new(format!("The commit failed: {e}")).size(LabelSize::Small).color(Color::Error))))
+            el.child(h_flex().gap_1().items_start().child(Icon::new(IconName::XCircle).size(IconSize::XSmall).color(Color::Error)).child(wrapping(Text::new(format!("{ix}-error"), format!("The commit failed: {e}")).size(LabelSize::Small).color(Color::Error))))
         })
         .child(footer)
         .into_any_element()
@@ -490,7 +595,7 @@ fn render_question(handle: &WeakEntity<Thread>, ix: usize, question: &str, optio
     let open = answer.is_none();
     let body = match answer {
         Some("") => Label::new("→ Skipped: the agent decides").size(LabelSize::Small).color(Color::Muted).into_any_element(),
-        Some(answer) => h_flex().gap_1().child(Icon::new(IconName::Check).size(IconSize::XSmall).color(Color::Success)).child(wrapping(Label::new(answer.to_string()).size(LabelSize::Small))).into_any_element(),
+        Some(answer) => h_flex().gap_1().child(Icon::new(IconName::Check).size(IconSize::XSmall).color(Color::Success)).child(wrapping(Text::new(format!("{ix}-answer"), answer.to_string()).size(LabelSize::Small))).into_any_element(),
         None => v_flex()
             .gap_1()
             .when(!options.is_empty(), |el| {
@@ -536,7 +641,7 @@ fn render_question(handle: &WeakEntity<Thread>, ix: usize, question: &str, optio
         .border_1()
         .border_color(if open { cx.theme().status().warning_border } else { colors.border })
         .when(open, |el| el.bg(cx.theme().status().warning_background))
-        .child(h_flex().gap_2().items_start().child(Icon::new(IconName::Info).size(IconSize::Small).color(if open { Color::Warning } else { Color::Muted })).child(wrapping(Label::new(question.to_string()).size(LabelSize::Small).weight(FontWeight::MEDIUM))))
+        .child(h_flex().gap_2().items_start().child(Icon::new(IconName::Info).size(IconSize::Small).color(if open { Color::Warning } else { Color::Muted })).child(wrapping(Text::new(format!("{ix}-question"), question.to_string()).size(LabelSize::Small).weight(FontWeight::MEDIUM))))
         .child(body)
         .into_any_element()
 }
@@ -551,13 +656,13 @@ fn render_form(handle: &WeakEntity<Thread>, ix: usize, message: &str, fields: &[
         .gap_2()
         .items_start()
         .child(Icon::new(IconName::Info).size(IconSize::Small).color(if open { Color::Warning } else { Color::Muted }))
-        .child(wrapping(Label::new(message.to_string()).size(LabelSize::Small).weight(FontWeight::MEDIUM)));
+        .child(wrapping(Text::new(format!("{ix}-message"), message.to_string()).size(LabelSize::Small).weight(FontWeight::MEDIUM)));
     let body = match resolved {
         Some(answer) => h_flex()
             .gap_1()
             .items_start()
             .child(Icon::new(if answer == "Skipped" || answer.starts_with("Cancel") { IconName::Close } else { IconName::Check }).size(IconSize::XSmall).color(Color::Muted))
-            .child(wrapping(Label::new(answer.to_string()).size(LabelSize::Small).color(Color::Muted)))
+            .child(wrapping(Text::new(format!("{ix}-answer"), answer.to_string()).size(LabelSize::Small).color(Color::Muted)))
             .into_any_element(),
         None => v_flex()
             .gap_2()
@@ -611,11 +716,11 @@ fn render_form(handle: &WeakEntity<Thread>, ix: usize, message: &str, fields: &[
                 let description = field.description.clone().filter(|d| d != message && !matches!(field.kind, FieldKind::Text { .. }));
                 v_flex()
                     .gap_0p5()
-                    .when_some(field.title.clone(), |el, title| el.child(Label::new(if field.required { format!("{title} *") } else { title }).size(LabelSize::XSmall).color(Color::Muted)))
-                    .when_some(description, |el, d| el.child(wrapping(Label::new(d).size(LabelSize::Small))))
+                    .when_some(field.title.clone(), |el, title| el.child(Text::new(format!("{ix}-field-{fi}-title"), if field.required { format!("{title} *") } else { title }).size(LabelSize::XSmall).color(Color::Muted)))
+                    .when_some(description, |el, d| el.child(wrapping(Text::new(format!("{ix}-field-{fi}-description"), d).size(LabelSize::Small))))
                     .child(control)
             }))
-            .when_some(error.map(str::to_string), |el, e| el.child(Label::new(e).size(LabelSize::XSmall).color(Color::Error)))
+            .when_some(error.map(str::to_string), |el, e| el.child(Text::new(format!("{ix}-error"), e).size(LabelSize::XSmall).color(Color::Error)))
             .child(
                 h_flex()
                     .gap_1()
@@ -643,7 +748,7 @@ fn render_remember(thread: &Thread, handle: &WeakEntity<Thread>, ix: usize, note
     let open = state.is_open();
     let shown = file.strip_prefix(thread.root()).unwrap_or(file).to_string_lossy().into_owned();
     let footer = match state {
-        EditState::Applied => h_flex().gap_1().child(Icon::new(IconName::Check).size(IconSize::XSmall).color(Color::Success)).child(Label::new(format!("Kept in {shown}")).size(LabelSize::Small).color(Color::Success)).into_any_element(),
+        EditState::Applied => h_flex().gap_1().child(Icon::new(IconName::Check).size(IconSize::XSmall).color(Color::Success)).child(Text::new(format!("{ix}-kept"), format!("Kept in {shown}")).size(LabelSize::Small).color(Color::Success)).into_any_element(),
         EditState::Declined => Label::new("→ Not kept").size(LabelSize::Small).color(Color::Muted).into_any_element(),
         EditState::Applying => Label::new("Saving…").size(LabelSize::Small).color(Color::Muted).into_any_element(),
         EditState::Waiting | EditState::Failed(_) => h_flex()
@@ -664,12 +769,12 @@ fn render_remember(thread: &Thread, handle: &WeakEntity<Thread>, ix: usize, note
                 .gap_1()
                 .child(Icon::new(IconName::Book).size(IconSize::Small).color(if open { Color::Info } else { Color::Muted }))
                 .child(Label::new("The agent wants to remember this for the project, in").size(LabelSize::Small))
-                .child(Label::new(shown).size(LabelSize::Small).buffer_font(cx)),
+                .child(Text::new(format!("{ix}-file"), shown).size(LabelSize::Small).buffer_font()),
         )
         .child(div().px_2().py_1().rounded_sm().border_1().border_color(colors.border).bg(colors.editor_background).child(note.clone()))
         .when(open, |el| el.child(Label::new("Edit it before keeping it, if you like. Agents read it at the start of every new session.").size(LabelSize::XSmall).color(Color::Muted)))
         .when_some(if let EditState::Failed(e) = state { Some(e.clone()) } else { None }, |el, e| {
-            el.child(h_flex().gap_1().items_start().child(Icon::new(IconName::XCircle).size(IconSize::XSmall).color(Color::Error)).child(wrapping(Label::new(e).size(LabelSize::Small).color(Color::Error))))
+            el.child(h_flex().gap_1().items_start().child(Icon::new(IconName::XCircle).size(IconSize::XSmall).color(Color::Error)).child(wrapping(Text::new(format!("{ix}-error"), e).size(LabelSize::Small).color(Color::Error))))
         })
         .child(footer)
         .into_any_element()
@@ -703,15 +808,15 @@ fn render_command(thread: &Thread, handle: &WeakEntity<Thread>, ix: usize, comma
                 .gap_1()
                 .child(div().flex_none().child(Icon::new(icon).size(IconSize::Small).color(color)))
                 .child(div().flex_none().child(Label::new(if waiting { "The agent wants to run" } else { "Ran" }).size(LabelSize::Small).color(Color::Muted)))
-                .when(!place.is_empty(), |el| el.child(wrapping(Label::new(place).size(LabelSize::Small).color(Color::Muted)))),
+                .when(!place.is_empty(), |el| el.child(wrapping(Text::new(format!("{ix}-place"), place).size(LabelSize::Small).color(Color::Muted)))),
         )
         // The command on its own, to select and copy; a long one stays inside the card.
         .child(match command_md {
             Some(md) => chat_markdown(md, ix, window, cx),
-            None => wrapping(Label::new(command.to_string()).size(LabelSize::Small).buffer_font(cx)).into_any_element(),
+            None => wrapping(Text::new(format!("{ix}-command"), command.to_string()).size(LabelSize::Small).buffer_font()).into_any_element(),
         })
         .when_some(terminal_view, |el, view| el.child(div().mt_1().rounded_sm().overflow_hidden().child(view)))
-        .when_some(exit.map(str::to_string), |el, exit| el.child(Label::new(exit).size(LabelSize::XSmall).color(Color::Muted)))
+        .when_some(exit.map(str::to_string), |el, exit| el.child(Text::new(format!("{ix}-exit"), exit).size(LabelSize::XSmall).color(Color::Muted)))
         .when(waiting, |el| {
             el.child(
                 h_flex()
@@ -731,7 +836,7 @@ fn render_config(handle: &WeakEntity<Thread>, ix: usize, changes: &[crate::confi
     let colors = cx.theme().colors().clone();
     let open = state.is_open();
     let value = |v: Option<&serde_json::Value>, unset: &str| v.map(|v| v.to_string()).unwrap_or_else(|| unset.to_string());
-    let rows = changes.iter().map(|change| {
+    let rows = changes.iter().enumerate().map(|(ci, change)| {
         let (what, place, before, after) = match change {
             ConfigChange::Setting(s) => (s.title.clone(), format!("{} · {}", s.page, s.path.join(".")), value(s.before.as_ref(), "default"), value(s.after.as_ref(), "default")),
             ConfigChange::Binding(b) => (
@@ -747,13 +852,13 @@ fn render_config(handle: &WeakEntity<Thread>, ix: usize, changes: &[crate::confi
         };
         v_flex()
             .gap_0p5()
-            .child(h_flex().gap_1().child(Label::new(what).size(LabelSize::Small).weight(gpui::FontWeight::MEDIUM)).child(Label::new(place).size(LabelSize::XSmall).color(Color::Muted)))
+            .child(h_flex().gap_1().flex_wrap().child(Text::new(format!("{ix}-change-{ci}-what"), what).size(LabelSize::Small).weight(gpui::FontWeight::MEDIUM)).child(Text::new(format!("{ix}-change-{ci}-place"), place).size(LabelSize::XSmall).color(Color::Muted)))
             .child(
                 h_flex()
                     .gap_1()
-                    .child(Label::new(before).size(LabelSize::Small).buffer_font(cx).color(Color::Muted).strikethrough())
+                    .child(Text::new(format!("{ix}-change-{ci}-before"), before).size(LabelSize::Small).buffer_font().color(Color::Muted).strikethrough())
                     .child(Icon::new(IconName::ArrowRight).size(IconSize::XSmall).color(Color::Muted))
-                    .child(Label::new(after).size(LabelSize::Small).buffer_font(cx).color(Color::Success)),
+                    .child(Text::new(format!("{ix}-change-{ci}-after"), after).size(LabelSize::Small).buffer_font().color(Color::Success)),
             )
     });
     let footer = match state {
@@ -781,7 +886,7 @@ fn render_config(handle: &WeakEntity<Thread>, ix: usize, changes: &[crate::confi
         )
         .child(v_flex().gap_1p5().px_2().py_1().rounded_sm().border_1().border_color(colors.border).bg(colors.editor_background).children(rows))
         .when_some(if let EditState::Failed(e) = state { Some(e.clone()) } else { None }, |el, e| {
-            el.child(h_flex().gap_1().items_start().child(Icon::new(IconName::XCircle).size(IconSize::XSmall).color(Color::Error)).child(wrapping(Label::new(e).size(LabelSize::Small).color(Color::Error))))
+            el.child(h_flex().gap_1().items_start().child(Icon::new(IconName::XCircle).size(IconSize::XSmall).color(Color::Error)).child(wrapping(Text::new(format!("{ix}-error"), e).size(LabelSize::Small).color(Color::Error))))
         })
         .child(footer)
         .into_any_element()
@@ -824,7 +929,7 @@ fn render_tool_card(
             .child(Button::new(("ext-tool-allow", ix), "Allow").style(ButtonStyle::Filled).start_icon(Icon::new(IconName::Check).size(IconSize::Small)).on_click(on_thread(handle, move |t, window, cx| answer(t, ix, true, window, cx))))
             .child(Button::new(("ext-tool-deny", ix), "Deny").start_icon(Icon::new(IconName::Close).size(IconSize::Small)).on_click(on_thread(handle, move |t, window, cx| answer(t, ix, false, window, cx))))
             .into_any_element(),
-        EditState::Failed(e) => h_flex().gap_1().items_start().child(Icon::new(IconName::XCircle).size(IconSize::XSmall).color(Color::Error)).child(wrapping(Label::new(e.clone()).size(LabelSize::Small).color(Color::Error))).into_any_element(),
+        EditState::Failed(e) => h_flex().gap_1().items_start().child(Icon::new(IconName::XCircle).size(IconSize::XSmall).color(Color::Error)).child(wrapping(Text::new(format!("{ix}-error"), e.clone()).size(LabelSize::Small).color(Color::Error))).into_any_element(),
     };
     v_flex()
         .gap_1()
@@ -838,16 +943,16 @@ fn render_tool_card(
                 .gap_1()
                 .child(Icon::new(IconName::Sparkle).size(IconSize::Small).color(if open { Color::Warning } else { Color::Muted }))
                 .child(Label::new("The agent wants to run").size(LabelSize::Small))
-                .child(Label::new(title.to_string()).size(LabelSize::Small).weight(FontWeight::MEDIUM))
-                .children(source.map(|s| Label::new(s).size(LabelSize::Small).color(Color::Muted))),
+                .child(Text::new(format!("{ix}-title"), title.to_string()).size(LabelSize::Small).weight(FontWeight::MEDIUM))
+                .children(source.map(|s| Text::new(format!("{ix}-source"), s).size(LabelSize::Small).color(Color::Muted))),
         )
         .when(!rows.is_empty(), |el| {
-            el.child(v_flex().px_2().py_1().rounded_sm().border_1().border_color(colors.border).bg(colors.editor_background).children(rows.into_iter().map(|(k, v)| {
+            el.child(v_flex().px_2().py_1().rounded_sm().border_1().border_color(colors.border).bg(colors.editor_background).children(rows.into_iter().enumerate().map(|(ai, (k, v))| {
                 h_flex()
                     .gap_2()
                     .items_start()
-                    .when(!k.is_empty(), |el| el.child(div().flex_none().child(Label::new(k).size(LabelSize::Small).color(Color::Muted))))
-                    .child(wrapping(Label::new(v).size(LabelSize::Small).buffer_font(cx)))
+                    .when(!k.is_empty(), |el| el.child(div().flex_none().child(Text::new(format!("{ix}-arg-{ai}-name"), k).size(LabelSize::Small).color(Color::Muted))))
+                    .child(wrapping(Text::new(format!("{ix}-arg-{ai}"), v).size(LabelSize::Small).buffer_font()))
             })))
         })
         .child(footer)
@@ -861,21 +966,21 @@ fn render_edit(thread: &Thread, handle: &WeakEntity<Thread>, ix: usize, plan: &c
     let colors = cx.theme().colors().clone();
     let open = state.is_open();
     let root = thread.root().clone();
-    let files = plan.files.iter().map(|f| {
+    let files = plan.files.iter().enumerate().map(|(fi, f)| {
         let shown = f.strip_prefix(&root).unwrap_or(f).to_string_lossy().into_owned();
-        h_flex().gap_1().child(Icon::new(IconName::File).size(IconSize::XSmall).color(Color::Muted)).child(wrapping(Label::new(shown).size(LabelSize::Small).buffer_font(cx)))
+        h_flex().gap_1().child(Icon::new(IconName::File).size(IconSize::XSmall).color(Color::Muted)).child(wrapping(Text::new(format!("{ix}-file-{fi}"), shown).size(LabelSize::Small).buffer_font()))
     });
     let (headline, button) = match &plan.kind {
         EditKind::Rename { symbol, new_name } => (
             h_flex()
                 .gap_1()
                 .child(Label::new("The agent wants to rename").size(LabelSize::Small))
-                .child(Label::new(symbol.clone()).size(LabelSize::Small).buffer_font(cx))
+                .child(Text::new(format!("{ix}-symbol"), symbol.clone()).size(LabelSize::Small).buffer_font())
                 .child(Label::new("→").size(LabelSize::Small).color(Color::Muted))
-                .child(Label::new(new_name.clone()).size(LabelSize::Small).buffer_font(cx).color(Color::Accent)),
+                .child(Text::new(format!("{ix}-new-name"), new_name.clone()).size(LabelSize::Small).buffer_font().color(Color::Accent)),
             "Rename",
         ),
-        EditKind::CodeAction { title } => (h_flex().gap_1().child(Label::new("The agent wants to apply").size(LabelSize::Small)).child(wrapping(Label::new(title.clone()).size(LabelSize::Small).color(Color::Accent))), "Apply"),
+        EditKind::CodeAction { title } => (h_flex().gap_1().child(Label::new("The agent wants to apply").size(LabelSize::Small)).child(wrapping(Text::new(format!("{ix}-action"), title.clone()).size(LabelSize::Small).color(Color::Accent))), "Apply"),
         EditKind::Format => (h_flex().child(Label::new("The agent wants to format this file").size(LabelSize::Small)), "Format"),
     };
     let detail = match plan.places {
@@ -903,7 +1008,7 @@ fn render_edit(thread: &Thread, handle: &WeakEntity<Thread>, ix: usize, plan: &c
         .child(Label::new(detail).size(LabelSize::XSmall).color(Color::Muted))
         .child(v_flex().gap_0p5().children(files))
         .when_some(if let EditState::Failed(e) = state { Some(e.clone()) } else { None }, |el, e| {
-            el.child(h_flex().gap_1().items_start().child(Icon::new(IconName::XCircle).size(IconSize::XSmall).color(Color::Error)).child(wrapping(Label::new(e).size(LabelSize::Small).color(Color::Error))))
+            el.child(h_flex().gap_1().items_start().child(Icon::new(IconName::XCircle).size(IconSize::XSmall).color(Color::Error)).child(wrapping(Text::new(format!("{ix}-error"), e).size(LabelSize::Small).color(Color::Error))))
         })
         .child(footer)
         .into_any_element()
@@ -920,11 +1025,11 @@ fn render_push(handle: &WeakEntity<Thread>, ix: usize, plan: &crate::push_propos
         Origin::Command => "The agent tried to run git push; make it from here",
     };
     let route = format!("{} → {}{}", plan.branch, plan.target(), if plan.set_upstream { " (new branch, becomes its upstream)" } else { "" });
-    let commits = plan.commits.iter().map(|(sha, subject)| {
+    let commits = plan.commits.iter().enumerate().map(|(ci, (sha, subject))| {
         h_flex()
             .gap_1p5()
-            .child(div().flex_none().child(Label::new(sha.clone()).size(LabelSize::Small).buffer_font(cx).color(Color::Muted)))
-            .child(wrapping(Label::new(subject.clone()).size(LabelSize::Small)))
+            .child(div().flex_none().child(Text::new(format!("{ix}-commit-{ci}-sha"), sha.clone()).size(LabelSize::Small).buffer_font().color(Color::Muted)))
+            .child(wrapping(Text::new(format!("{ix}-commit-{ci}"), subject.clone()).size(LabelSize::Small)))
     });
     let summary = match plan.commits.len() {
         0 => "No new commits".to_string(),
@@ -959,11 +1064,11 @@ fn render_push(handle: &WeakEntity<Thread>, ix: usize, plan: &crate::push_propos
         .border_color(if open { cx.theme().status().info_border } else { colors.border })
         .when(open, |el| el.bg(cx.theme().status().info_background))
         .child(h_flex().gap_2().child(Icon::new(IconName::ArrowUp).size(IconSize::Small).color(if open { Color::Info } else { Color::Muted })).child(wrapping(Label::new(headline).size(LabelSize::Small))))
-        .child(h_flex().gap_1().child(Icon::new(IconName::GitBranch).size(IconSize::XSmall).color(Color::Muted)).child(wrapping(Label::new(route).size(LabelSize::Small).buffer_font(cx))))
+        .child(h_flex().gap_1().child(Icon::new(IconName::GitBranch).size(IconSize::XSmall).color(Color::Muted)).child(wrapping(Text::new(format!("{ix}-route"), route).size(LabelSize::Small).buffer_font())))
         .child(Label::new(summary).size(LabelSize::XSmall).color(Color::Muted))
         .child(v_flex().gap_0p5().children(commits))
         .when_some(if let PushState::Failed(e) = state { Some(e.clone()) } else { None }, |el, e| {
-            el.child(h_flex().gap_1().items_start().child(Icon::new(IconName::XCircle).size(IconSize::XSmall).color(Color::Error)).child(wrapping(Label::new(format!("The push failed: {e}")).size(LabelSize::Small).color(Color::Error))))
+            el.child(h_flex().gap_1().items_start().child(Icon::new(IconName::XCircle).size(IconSize::XSmall).color(Color::Error)).child(wrapping(Text::new(format!("{ix}-error"), format!("The push failed: {e}")).size(LabelSize::Small).color(Color::Error))))
         })
         .child(footer)
         .into_any_element()
@@ -991,7 +1096,7 @@ pub(crate) fn render_diff(thread: &Thread, handle: &WeakEntity<Thread>, diff: &D
                 .border_color(colors.border)
                 .child(Icon::new(IconName::File).size(IconSize::Small).color(Color::Muted))
                 // The path takes the free space (and wraps); the rest keeps its size.
-                .child(wrapping(Label::new(shown).size(LabelSize::Small).buffer_font(cx)))
+                .child(wrapping(Text::new(format!("diff-{}", diff.edit.path), shown).size(LabelSize::Small).buffer_font()))
                 .when(diff.edit.old_text.is_none(), |el| el.child(div().flex_none().child(Label::new("new file").size(LabelSize::XSmall).color(Color::Accent))))
                 .child(div().flex_none().child(Label::new(format!("+{added}")).size(LabelSize::XSmall).color(Color::Created)))
                 .child(div().flex_none().child(Label::new(format!("-{removed}")).size(LabelSize::XSmall).color(Color::Deleted)))

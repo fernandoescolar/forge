@@ -4405,6 +4405,30 @@ mod tests {
         assert!(copied.as_deref().is_some_and(|c| c.contains("needle_test")), "{copied:?}");
     }
 
+    /// The text of the other cards selects and copies too: a note, a form's question.
+    #[gpui::test]
+    async fn copies_selected_text_in_cards(cx: &mut TestAppContext) {
+        let (view, mut cx) = chat_on_screen(cx).await;
+        let cx = &mut cx;
+        let thread = view.read_with(cx, |v, _| v.thread.clone());
+        thread.update(cx, |t, cx| {
+            t.entries.push(Entry::System("the needle moved to the attic".into(), Color::Muted));
+            t.entries.push(Entry::Form { request_id: "f1".into(), message: "which needle do you want".into(), fields: vec![], error: None, resolved: None });
+            t.changed(cx);
+        });
+        cx.run_until_parked();
+        for (selector, expected) in [("entry-text-4-system", "the needle moved to the attic"), ("entry-text-5-message", "which needle do you want")] {
+            let bounds = cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} on screen"));
+            let y = bounds.center().y;
+            cx.simulate_mouse_down(point(bounds.left() + px(1.), y), gpui::MouseButton::Left, gpui::Modifiers::none());
+            cx.simulate_mouse_move(point(bounds.right() - px(1.), y), gpui::MouseButton::Left, gpui::Modifiers::none());
+            cx.simulate_mouse_up(point(bounds.right() - px(1.), y), gpui::MouseButton::Left, gpui::Modifiers::none());
+            cx.simulate_keystrokes("ctrl-c");
+            let copied = cx.read_from_clipboard().and_then(|c| c.text());
+            assert_eq!(copied.as_deref(), Some(expected));
+        }
+    }
+
     #[test]
     fn code_blocks_fence_longer_than_the_text_s_backticks() {
         assert_eq!(code_block("a\n"), "```\na\n```");

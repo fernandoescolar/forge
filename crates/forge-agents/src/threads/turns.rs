@@ -16,7 +16,7 @@ use ui::{Color, CommonAnimationExt as _, Icon, IconName, IconSize, Label, LabelC
 
 use super::ThreadView;
 use crate::diff::DiffView;
-use crate::entry_ui::{chat_markdown, render_diff, render_entry, render_permission_answer};
+use crate::entry_ui::{Text, chat_markdown, render_diff, render_entry, render_permission_answer};
 use crate::thread::{Entry, Status};
 
 /// What a tool call card shows folded and unfolded.
@@ -297,6 +297,12 @@ impl ThreadView {
             _ => None,
         }
         .map(|(key, d)| self.code_markdown(key, &d, cx));
+        // Its command line too, whole and selectable in the body (the line above cuts it).
+        let command_md = match self.thread.read(cx).entries.get(ix) {
+            Some(Entry::Tool { id, command: Some(c), .. }) => Some((format!("tool-command-{id}"), c.clone())),
+            _ => None,
+        }
+        .map(|(key, c)| self.code_markdown(key, &c, cx));
         let follow_terminal = self.follow_terminal(cx);
         let thread = self.thread.read(cx);
         let handle = self.thread.downgrade();
@@ -326,7 +332,7 @@ impl ThreadView {
             Some((_, _, _, pdiffs)) if diffs.is_empty() => pdiffs.iter().collect(),
             _ => Vec::new(),
         };
-        let has_body = detail.is_some() || terminal_view.is_some() || !diffs.is_empty() || !permission_diffs.is_empty() || permission.is_some() || !steps.is_empty();
+        let has_body = detail.is_some() || command.is_some() || terminal_view.is_some() || !diffs.is_empty() || !permission_diffs.is_empty() || permission.is_some() || !steps.is_empty();
         let key = format!("tool-{id}");
         // Open by default when it needs you or is worth watching.
         let default_open = waiting || failed || (running && terminal_view.is_some());
@@ -377,7 +383,8 @@ impl ThreadView {
         });
         let step_rows: Vec<AnyElement> = steps
             .iter()
-            .map(|(title, status)| {
+            .enumerate()
+            .map(|(si, (title, status))| {
                 let icon = if is_running(status) {
                     spinner(IconSize::XSmall, Color::Accent)
                 } else if status == "failed" {
@@ -389,7 +396,7 @@ impl ThreadView {
                     .gap_2()
                     .min_w_0()
                     .child(div().flex_none().child(icon))
-                    .child(div().min_w_0().flex_1().child(Label::new(title.clone()).size(LabelSize::Small).color(Color::Muted).truncate()))
+                    .child(div().min_w_0().flex_1().child(Text::new(format!("{ix}-step-{si}"), title.clone()).size(LabelSize::Small).color(Color::Muted)))
                     .into_any_element()
             })
             .collect();
@@ -399,6 +406,7 @@ impl ThreadView {
                 .pl(px(36.))
                 .pr_2()
                 .pb_2()
+                .when_some(command_md, |el, md| el.child(chat_markdown(&md, ix, window, cx)))
                 .when(!step_rows.is_empty(), |el| el.child(v_flex().gap_0p5().children(step_rows)))
                 .when_some(detail_md.filter(|_| terminal_view.is_none()), |el, md| el.child(chat_markdown(&md, ix, window, cx)))
                 .when_some(terminal_view.filter(|_| !in_follow), |el, view| el.child(div().rounded_sm().overflow_hidden().border_1().border_color(colors.border_variant).child(view)))
