@@ -659,13 +659,17 @@
   {
     "name": "read_file",
     "title": "Read a file",
-    "description": "Numbered lines of a file as Forge has it (unsaved edits included): from `start_line`, or the last `tail` lines; 250 unless `lines` says. Instead of `cat`, `head`, `tail` or `sed -n`.",
+    "description": "Numbered lines of a file as Forge has it (unsaved edits included): from `start_line`, or the last `tail` lines; 250 unless `lines` says; or only one function or type with `symbol`. Instead of `cat`, `head`, `tail` or `sed -n`.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "path": {
           "type": "string",
           "description": "Relative to the project root, or absolute."
+        },
+        "symbol": {
+          "type": "string",
+          "description": "Read only this function, method or type (`name`, or `Type.method`): its lines, from the file's syntax."
         },
         "start_line": {
           "type": "integer",

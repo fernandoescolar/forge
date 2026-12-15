@@ -21,6 +21,11 @@ use crate::forge_tools::{Ide, open, str_arg};
 /// Lines `read_file` returns when not told how many.
 const DEFAULT_LINES: u32 = 250;
 const MAX_LINES: u32 = 2000;
+/// With "Outline first" on (see `thread::savers`), a file longer than this read whole comes
+/// as its outline.
+const OUTLINE_OVER: usize = 400;
+/// Outline entries shown at most.
+const OUTLINE_MAX: usize = 200;
 /// Characters of git's output passed on, at most: as many as Claude Code's shell passes on.
 const MAX_GIT_OUTPUT: usize = 30_000;
 
@@ -55,7 +60,113 @@ pub(crate) async fn read_file(ide: Ide, args: Value, cx: &mut AsyncWindowContext
     kept_from_agents(&ide, &path)?;
     let buffer = open(&ide, &path, cx).await?;
     let text = cx.update(|_, cx| buffer.read(cx).text()).map_err(|_| "The project is closed.".to_string())?;
-    Ok(numbered_lines(&ide.show(&path), &text, number(&args, "start_line"), number(&args, "lines"), number(&args, "tail")))
+    let name = ide.show(&path);
+    let (start, tail) = (number(&args, "start_line"), number(&args, "tail"));
+    // One symbol (a function, a type, `Type.method`): its lines, from the file's syntax.
+    if let Some(symbol) = str_arg(&args, "symbol").filter(|s| !s.trim().is_empty()) {
+        let entries = outline(&buffer, cx).await;
+        if entries.is_empty() {
+            return Err(format!("Forge has no outline of {name} (it doesn't know its language): read it by lines, or ask `document_symbols`."));
+        }
+        let found = find_symbol(&entries, &symbol);
+        let Some(first) = found.first() else {
+            return Err(format!("No `{symbol}` in {name}. Its outline:\n{}", format_outline(&entries, 80)));
+        };
+        let count = u64::from(first.last - first.first + 1).min(MAX_LINES as u64);
+        let mut reply = format!("`{}`\n{}", first.text, numbered_lines(&name, &text, Some(u64::from(first.first)), Some(count), None));
+        if found.len() > 1 {
+            let others: Vec<String> = found[1..].iter().take(10).map(|e| format!("`{}` (lines {}-{})", e.text, e.first, e.last)).collect();
+            let _ = write!(reply, "\nAlso: {}", others.join(", "));
+        }
+        return Ok(reply);
+    }
+    // A long file read whole: its outline instead, to read the parts that matter.
+    let total = text.lines().count();
+    if flag(&args, OUTLINE_FIRST_ARG) && start.is_none() && tail.is_none() && total > OUTLINE_OVER {
+        let entries = outline(&buffer, cx).await;
+        if !entries.is_empty() {
+            return Ok(format!(
+                "{name} has {total} lines; its outline first (read a part with `symbol`, e.g. \"Type.method\", or with `start_line` and `lines`; `start_line: 1` reads it from the top):\n{}",
+                format_outline(&entries, OUTLINE_MAX)
+            ));
+        }
+    }
+    Ok(numbered_lines(&name, &text, start, number(&args, "lines"), tail))
+}
+
+/// Set by the thread on `read_file` calls when "Outline first" is on (see `thread::savers`).
+pub(crate) const OUTLINE_FIRST_ARG: &str = "_outline_first";
+
+/// An entry of a file's outline: how deep it is, what it is (`pub fn read_file`, `impl
+/// Thread`), its names, and its lines (1-based).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct OutlineEntry {
+    pub depth: usize,
+    pub text: String,
+    pub names: Vec<String>,
+    pub first: u32,
+    pub last: u32,
+}
+
+/// The file's outline, from its syntax tree (no language server needed); empty when Forge
+/// doesn't know the file's language.
+async fn outline(buffer: &gpui::Entity<language::Buffer>, cx: &mut AsyncWindowContext) -> Vec<OutlineEntry> {
+    let Ok(idle) = cx.update(|_, cx| buffer.read(cx).parsing_idle()) else { return vec![] };
+    idle.await;
+    cx.update(|_, cx| {
+        let snapshot = buffer.read(cx).snapshot();
+        snapshot
+            .outline_items_as_points_containing(0..snapshot.len(), true, None)
+            .into_iter()
+            .map(|item| OutlineEntry {
+                depth: item.depth,
+                names: item.name_ranges.iter().filter_map(|r| item.text.get(r.clone())).map(str::to_string).collect(),
+                text: item.text.to_string(),
+                first: item.range.start.row + 1,
+                last: item.range.end.row + 1,
+            })
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+/// The entries `symbol` names: `name`, or with what it is in (`Type.method`, `Type::method`,
+/// `mod.Type.method`), each part one of an entry's names.
+pub(crate) fn find_symbol<'a>(entries: &'a [OutlineEntry], symbol: &str) -> Vec<&'a OutlineEntry> {
+    let parts: Vec<&str> = symbol.split(['.', ':', '#', '/']).map(str::trim).filter(|p| !p.is_empty()).collect();
+    let Some((last, outer)) = parts.split_last() else { return vec![] };
+    let names = |e: &OutlineEntry, part: &str| e.names.iter().any(|n| n == part) || (e.names.is_empty() && e.text.split_whitespace().last() == Some(part));
+    entries
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| names(e, last))
+        .filter(|(ix, e)| {
+            // What it is in, innermost first.
+            let mut depth = e.depth;
+            let mut ancestors = Vec::new();
+            for a in entries[..*ix].iter().rev() {
+                if a.depth < depth {
+                    ancestors.push(a);
+                    depth = a.depth;
+                }
+            }
+            let mut ancestors = ancestors.into_iter();
+            outer.iter().rev().all(|part| ancestors.any(|a| names(a, part)))
+        })
+        .map(|(_, e)| e)
+        .collect()
+}
+
+/// An outline as the agent reads it: one entry a line, indented, with its lines.
+pub(crate) fn format_outline(entries: &[OutlineEntry], max: usize) -> String {
+    let mut out: Vec<String> = entries.iter().take(max).map(|e| {
+        let lines = if e.first == e.last { format!("line {}", e.first) } else { format!("lines {}-{}", e.first, e.last) };
+        format!("{}{} ({lines})", "  ".repeat(e.depth), e.text)
+    }).collect();
+    if entries.len() > max {
+        out.push(format!("… and {} more", entries.len() - max));
+    }
+    out.join("\n")
 }
 
 /// `text`'s lines, numbered: `lines` from `start` (1-based), or the last `tail` ones.
@@ -322,6 +433,29 @@ pub(crate) fn filter_output(reply: &str, filter: Option<&regex::Regex>, head: Op
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn finds_symbols_in_the_outline() {
+        let entry = |depth, text: &str, names: &[&str], first, last| OutlineEntry { depth, text: text.into(), names: names.iter().map(|n| n.to_string()).collect(), first, last };
+        let entries = vec![
+            entry(0, "struct Thread", &["Thread"], 1, 10),
+            entry(0, "impl Thread", &["Thread"], 12, 60),
+            entry(1, "pub fn new", &["new"], 13, 20),
+            entry(1, "fn send", &["send"], 22, 40),
+            entry(0, "impl View", &["View"], 62, 90),
+            entry(1, "fn send", &["send"], 63, 70),
+            entry(0, "fn main", &["main"], 92, 95),
+        ];
+        let lines = |found: Vec<&OutlineEntry>| found.iter().map(|e| e.first).collect::<Vec<_>>();
+        assert_eq!(lines(find_symbol(&entries, "send")), vec![22, 63], "every one, first first");
+        assert_eq!(lines(find_symbol(&entries, "View.send")), vec![63]);
+        assert_eq!(lines(find_symbol(&entries, "Thread::send")), vec![22]);
+        assert_eq!(lines(find_symbol(&entries, "Thread")), vec![1, 12]);
+        assert_eq!(lines(find_symbol(&entries, "Other.send")), Vec::<u32>::new());
+        assert_eq!(lines(find_symbol(&entries, "missing")), Vec::<u32>::new());
+        let outline = format_outline(&entries, 3);
+        assert_eq!(outline, "struct Thread (lines 1-10)\nimpl Thread (lines 12-60)\n  pub fn new (lines 13-20)\n… and 4 more");
+    }
 
     #[test]
     fn reads_a_range_or_the_end() {

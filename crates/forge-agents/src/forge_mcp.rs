@@ -40,6 +40,8 @@ struct Session {
     root: PathBuf,
     /// Set once the agent has listed the tools: it can call them from then on.
     listed: Arc<AtomicBool>,
+    /// Commands Claude runs go to Forge to run the lean way (see `lean`).
+    lean_shell: Arc<AtomicBool>,
 }
 
 type Sessions = Arc<Mutex<HashMap<String, Session>>>;
@@ -57,9 +59,16 @@ pub(crate) struct Registration {
     url: String,
     sessions: Sessions,
     listed: Arc<AtomicBool>,
+    lean_shell: Arc<AtomicBool>,
 }
 
 impl Registration {
+    /// Whether Forge's hook hands Claude's noisy commands to Forge, to run them the lean
+    /// way (the hook asks the server, see [`POLICY_METHOD`]).
+    pub fn set_lean_shell(&self, on: bool) {
+        self.lean_shell.store(on, Ordering::SeqCst);
+    }
+
     /// The thread's URL on the server.
     pub fn url(&self) -> &str {
         &self.url
@@ -122,9 +131,10 @@ pub(crate) fn register(_runtime: &tokio::runtime::Handle, root: PathBuf) -> Opti
     let token = uuid::Uuid::new_v4().simple().to_string();
     let (tx, rx) = mpsc::unbounded();
     let listed = Arc::new(AtomicBool::new(false));
-    server.sessions.lock().unwrap().insert(token.clone(), Session { tx, root, listed: listed.clone() });
+    let lean_shell = Arc::new(AtomicBool::new(false));
+    server.sessions.lock().unwrap().insert(token.clone(), Session { tx, root, listed: listed.clone(), lean_shell: lean_shell.clone() });
     let url = format!("http://127.0.0.1:{}/mcp/{token}", server.port);
-    Some((Registration { token, url, sessions: server.sessions.clone(), listed }, rx))
+    Some((Registration { token, url, sessions: server.sessions.clone(), listed, lean_shell }, rx))
 }
 
 /// Serves on a thread and runtime of its own: the server outlives whichever runtime
@@ -284,6 +294,9 @@ fn error(id: Value, code: i64, message: &str) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
 }
 
+/// What Forge's hook asks the server: how the thread wants Claude's commands run.
+pub(crate) const POLICY_METHOD: &str = "forge/shellPolicy";
+
 /// Answers one JSON-RPC message; `None` for notifications.
 async fn handle(message: Value, session: &Session) -> Option<Value> {
     let id = message.get("id").cloned()?;
@@ -303,6 +316,8 @@ async fn handle(message: Value, session: &Session) -> Option<Value> {
             json!({ "tools": all_tools(&session.root) })
         }
         "tools/call" => call(&params, session).await,
+        // Forge's own hook asks what the thread wants of the agent's shell.
+        POLICY_METHOD => json!({ "leanShell": session.lean_shell.load(Ordering::SeqCst) }),
         _ => return Some(error(id, -32601, &format!("method not found: {method}"))),
     };
     Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
@@ -317,7 +332,7 @@ edit): it lists only the problems your changes brought, once the language server
 `diagnostics` lists every error and warning (in a file, a folder or the files you changed); both are faster than building the \
 whole project.\n\
 - Navigate with `go_to_definition`, `find_references`, `workspace_symbols` and `hover` (types and docs); see a file's outline with \
-`document_symbols` before reading it whole; find implementations with `go_to_implementation`, a value's type with `go_to_type_definition`, \
+`document_symbols` before reading it whole, and read only the function or type you need with `read_file`'s `symbol`; find implementations with `go_to_implementation`, a value's type with `go_to_type_definition`, \
 callers and callees with `call_hierarchy` (before changing a function), and what to pass a function with `signature_help`. Rename with `rename_symbol` \
 instead of search and replace. Use the language server's fixes and refactors with `code_actions` + `apply_code_action`, and `format_file` to format.\n\
 - Run the app with `run_app` (the user's Run button), read it with `app_output`, stop it with `stop_app`.\n\
@@ -861,9 +876,10 @@ it stops. Returns the stack and local variables, or that it ended.",
         name: "read_file",
         title: "Read a file",
         description: "Numbered lines of a file as Forge has it (unsaved edits included): from `start_line`, or the last `tail` lines; 250 unless `lines` \
-says. Instead of `cat`, `head`, `tail` or `sed -n`.",
+says; or only one function or type with `symbol`. Instead of `cat`, `head`, `tail` or `sed -n`.",
         schema: || json!({ "type": "object", "properties": {
             "path": { "type": "string", "description": "Relative to the project root, or absolute." },
+            "symbol": { "type": "string", "description": "Read only this function, method or type (`name`, or `Type.method`): its lines, from the file's syntax." },
             "start_line": { "type": "integer", "minimum": 1, "description": "The first line to read (1-based)." },
             "lines": { "type": "integer", "minimum": 1, "maximum": 2000, "description": "How many lines (default 250)." },
             "tail": { "type": "integer", "minimum": 1, "maximum": 2000, "description": "Read the last this many lines instead." }

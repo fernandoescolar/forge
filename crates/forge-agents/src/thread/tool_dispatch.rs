@@ -154,10 +154,15 @@ impl Thread {
                 };
                 let lines = |key: &str| args.get(key).and_then(Value::as_u64).map(|n| n as usize);
                 let (head, tail) = (lines("head"), lines("tail"));
+                let lean = self.savers.lean_output.then(|| command.clone());
                 // The agent gets only the part of the output it asked for; the user sees it all.
                 let (inner, answer) = oneshot::channel::<crate::forge_mcp::ToolReply>();
                 cx.background_spawn(async move {
                     if let Ok(result) = answer.await {
+                        let result = result.map(|text| match &lean {
+                            Some(command) => crate::lean::reply(command, &text),
+                            None => text,
+                        });
                         let _ = reply.send(result.map(|text| crate::forge_read::filter_output(&text, filter.as_ref(), head, tail)));
                     }
                 })
@@ -205,11 +210,20 @@ impl Thread {
                 // A file read with Forge's tool is one of the session's files, like one the
                 // agent reads with a tool of its own.
                 let read = (name == "read_file").then(|| str_arg(&args, "path")).flatten().map(|path| if std::path::Path::new(&path).is_absolute() { PathBuf::from(path) } else { self.root.join(path) });
+                let read_args = read.is_some().then(|| args.clone());
+                let mut args = args;
+                if read.is_some() && self.savers.outline_first {
+                    args[crate::forge_read::OUTLINE_FIRST_ARG] = Value::Bool(true);
+                }
                 cx.spawn_in(window, async move |this, cx| {
-                    let answer = run_forge_tool(run, &name, args, cx).await;
+                    let mut answer = run_forge_tool(run, &name, args, cx).await;
                     if let (Some(path), true) = (read, answer.is_ok()) {
                         this.update(cx, |this, cx| {
                             this.touch_file(&path, super::Touch::Read);
+                            // A file the agent already has, the same: it hears so (see `savers`).
+                            if let (true, Some(args), Ok(text)) = (this.savers.skip_rereads, read_args.as_ref(), answer.as_mut()) {
+                                *text = this.reads_seen.answer(args, std::mem::take(text));
+                            }
                             this.changed(cx);
                         })
                         .ok();

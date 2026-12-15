@@ -750,13 +750,26 @@ pub fn run_exec(args: &[String]) -> i32 {
 
 /// Calls a tool of Forge's MCP server: its text, and whether it is an error.
 pub(crate) fn call_tool(url: &str, name: &str, arguments: &Value) -> Result<(String, bool), String> {
+    // Tests and commands wait as long as the shell tool lets them run.
+    let timeout = (!takes_long(name)).then_some(Duration::from_secs(120));
+    let result = rpc(url, "tools/call", json!({ "name": name, "arguments": arguments }), timeout)?;
+    let text = result["content"][0]["text"].as_str().unwrap_or_default().to_string();
+    Ok((text, result["isError"].as_bool().unwrap_or(false)))
+}
+
+/// Whether the thread at `url` wants Claude's noisy commands run the lean way (see
+/// [`crate::lean`]); no when the server doesn't answer quickly.
+pub(crate) fn lean_shell(url: &str) -> bool {
+    rpc(url, crate::forge_mcp::POLICY_METHOD, json!({}), Some(Duration::from_secs(2))).is_ok_and(|r| r["leanShell"].as_bool() == Some(true))
+}
+
+/// A JSON-RPC call to Forge's server at `url`: its result.
+fn rpc(url: &str, method: &str, params: Value, timeout: Option<Duration>) -> Result<Value, String> {
     let rest = url.strip_prefix("http://").ok_or("not an http URL")?;
     let (host, path) = rest.split_at(rest.find('/').ok_or("no path in the URL")?);
     let mut stream = TcpStream::connect(host).map_err(|e| e.to_string())?;
-    // Tests and commands wait as long as the shell tool lets them run.
-    let timeout = (!takes_long(name)).then_some(Duration::from_secs(120));
     stream.set_read_timeout(timeout).map_err(|e| e.to_string())?;
-    let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": arguments } }).to_string();
+    let body = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params }).to_string();
     let request = format!("POST {path} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
     stream.write_all(request.as_bytes()).map_err(|e| e.to_string())?;
     // The server keeps connections open: read as long as the answer says.
@@ -779,9 +792,7 @@ pub(crate) fn call_tool(url: &str, name: &str, arguments: &Value) -> Result<(Str
     let mut answer = vec![0; length];
     reader.read_exact(&mut answer).map_err(|e| e.to_string())?;
     let answer: Value = serde_json::from_slice(&answer).map_err(|e| e.to_string())?;
-    let result = answer.get("result").ok_or_else(|| answer["error"]["message"].as_str().unwrap_or("no result").to_string())?;
-    let text = result["content"][0]["text"].as_str().unwrap_or_default().to_string();
-    Ok((text, result["isError"].as_bool().unwrap_or(false)))
+    answer.get("result").cloned().ok_or_else(|| answer["error"]["message"].as_str().unwrap_or("no result").to_string())
 }
 
 #[cfg(test)]

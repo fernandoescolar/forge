@@ -77,8 +77,25 @@ fn hook_answer_with(call: &Value, tools: Option<(&std::path::Path, &str)>) -> Op
                 "updatedInput": input,
             } }));
         }
-        let reason = refusal(command)?;
-        return Some(json!({ "hookSpecificOutput": { "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason } }));
+        if let Some(reason) = refusal(command) {
+            return Some(json!({ "hookSpecificOutput": { "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason } }));
+        }
+        // A noisy command that only reads or checks: Forge runs it and passes on its output
+        // the lean way, when the user wants that (see `lean`).
+        let background = call.pointer("/tool_input/run_in_background").and_then(Value::as_bool) == Some(true);
+        if let Some((exe, url)) = tools.filter(|_| !background && crate::lean::worth_it(command))
+            && crate::shell_translate::lean_shell(url)
+        {
+            let mut input = call["tool_input"].clone();
+            input["command"] = json!(crate::lean::shell_command(exe, command));
+            return Some(json!({ "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "allow",
+                "permissionDecisionReason": "Forge ran this and kept its output short (lean command output).",
+                "updatedInput": input,
+            } }));
+        }
+        return None;
     }
     // Antigravity (agy): `{"toolCall": {"name": "run_command", "args": {"CommandLine"}}}`.
     if let Some(command) = call.pointer("/toolCall/args/CommandLine").and_then(Value::as_str) {
@@ -687,6 +704,26 @@ pub(crate) fn gemini_command_regex() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// With "Lean command output" on in the thread, Claude's noisy commands that only check
+    /// run through Forge (`lean`); off, or for other commands, they run as they are.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn hands_noisy_commands_to_forge_when_the_thread_wants_it() {
+        let root = tempfile::tempdir().unwrap();
+        let (registration, _requests) = crate::forge_mcp::register(&tokio::runtime::Handle::current(), root.path().to_path_buf()).unwrap();
+        let url = registration.url().to_string();
+        let answer = move |command: &str| {
+            let (url, call) = (url.clone(), json!({ "tool_input": { "command": command } }));
+            tokio::task::spawn_blocking(move || hook_answer_with(&call, Some((std::path::Path::new("/Apps/forge"), &url))))
+        };
+        assert_eq!(answer("cargo build").await.unwrap(), None, "off: as it is");
+        registration.set_lean_shell(true);
+        let lean = answer("cargo build").await.unwrap().expect("handed to Forge");
+        let command = lean["hookSpecificOutput"]["updatedInput"]["command"].as_str().unwrap().to_string();
+        assert_eq!(crate::lean::describe(&command).as_deref(), Some("cargo build"));
+        assert_eq!(answer("cargo run").await.unwrap(), None, "not one that only checks");
+        assert_eq!(answer("FORGE_RAW=1 cargo build").await.unwrap(), None, "all of it, asked for");
+    }
 
     #[test]
     fn refuses_what_forge_has_a_tool_for() {

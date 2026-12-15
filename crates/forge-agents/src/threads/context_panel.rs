@@ -60,60 +60,9 @@ fn remember_context(on: bool, cx: &App) {
     .detach();
 }
 
-/// A command the agent ran in the conversation, for the panel: its own (an `execute` tool
-/// call) or through Forge (`run_command`).
-#[derive(Clone, Debug, PartialEq)]
-pub(super) struct RanCommand {
-    pub entry: usize,
-    pub text: String,
-    pub state: RunState,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub(super) enum RunState {
-    Running,
-    Waiting,
-    Done,
-    Failed,
-}
-
-/// The commands the agent ran in `thread`'s conversation, in order.
-pub(super) fn ran_commands(thread: &crate::thread::Thread) -> Vec<RanCommand> {
-    use crate::forge_tools::EditState;
-    use crate::thread::Entry;
-    thread
-        .entries
-        .iter()
-        .enumerate()
-        .filter_map(|(entry, e)| {
-            let (text, state) = match e {
-                Entry::Tool { kind, parent: None, title, command, status, .. } if kind == "execute" => {
-                    let state = match status.as_str() {
-                        "completed" => RunState::Done,
-                        "failed" => RunState::Failed,
-                        _ => RunState::Running,
-                    };
-                    (command.clone().unwrap_or_else(|| title.clone()), state)
-                }
-                Entry::Command { command, state, .. } => {
-                    let state = match state {
-                        EditState::Waiting => RunState::Waiting,
-                        EditState::Applying => RunState::Running,
-                        EditState::Applied => RunState::Done,
-                        _ => RunState::Failed,
-                    };
-                    (command.clone(), state)
-                }
-                _ => return None,
-            };
-            let text = text.lines().next().unwrap_or_default().trim().to_string();
-            (!text.is_empty() && text != "Run a command").then_some(RanCommand { entry, text, state })
-        })
-        .collect()
-}
-
-/// Commands shown at most; the earlier ones are counted.
-const COMMANDS_SHOWN: usize = 12;
+/// Files of each list shown before "Show all": changed, and only read.
+const CHANGED_SHOWN: usize = 5;
+const READ_SHOWN: usize = 3;
 
 /// How a file of the session shows: what the agent did to it.
 fn file_note(file: &SessionFile) -> Option<(&'static str, Color)> {
@@ -133,7 +82,7 @@ impl ThreadView {
     /// servers besides Forge's.
     pub(super) fn has_context(&self, cx: &App) -> bool {
         let thread = self.thread.read(cx);
-        !thread.files().is_empty() || thread.current_plan().is_some() || thread.mcp_overview().iter().any(|s| !s.builtin) || !ran_commands(thread).is_empty()
+        !thread.files().is_empty() || thread.current_plan().is_some() || thread.mcp_overview().iter().any(|s| !s.builtin) || !thread.steps().is_empty()
     }
 
     /// The panel shows: open, with something in it (or asked for), and the follow pane
@@ -211,19 +160,9 @@ impl ThreadView {
                 .child(div().flex_1().min_w_0().children(detail.map(|d| Label::new(d).size(LabelSize::XSmall).color(Color::Muted).truncate())))
                 .children(note.map(|(text, color)| Label::new(text).size(LabelSize::XSmall).color(color)))
         };
-        let title = |text: &str, count: usize| {
-            h_flex()
-                .gap_1p5()
-                .px_3()
-                .pt_2()
-                .pb_1()
-                .child(Label::new(text.to_string()).size(LabelSize::XSmall).weight(FontWeight::SEMIBOLD).color(Color::Muted))
-                .child(Label::new(count.to_string()).size(LabelSize::XSmall).color(Color::Muted))
-                .into_any_element()
-        };
-
         let Guidance { instructions, skills, prompts } = &self.guidance;
-        rows.push(title("INSTRUCTIONS AND MEMORY", instructions.iter().filter(|i| i.exists).count()));
+        rows.push(self.section_header("INSTRUCTIONS AND MEMORY", instructions.iter().filter(|i| i.exists).count().to_string(), cx));
+        let instructions: &[InstructionFile] = if self.is_folded("INSTRUCTIONS AND MEMORY") { &[] } else { instructions };
         for (ix, file) in instructions.iter().enumerate() {
             let InstructionFile { label, path, exists, source, sent_as, notes } = file.clone();
             let was_sent = sent_as.as_ref().is_some_and(|name| sent.contains(name));
@@ -251,7 +190,10 @@ impl ThreadView {
             rows.push(row(("context-instructions", ix), icon, color, label, detail, note, tooltip).on_click(cx.listener(move |this, _, window, cx| this.open_file(path.clone(), window, cx))).into_any_element());
         }
 
-        rows.push(title("SKILLS AND PROMPTS", skills.len() + prompts.len()));
+        rows.push(self.section_header("SKILLS AND PROMPTS", (skills.len() + prompts.len()).to_string(), cx));
+        if self.is_folded("SKILLS AND PROMPTS") {
+            return rows;
+        }
         for (ix, prompt) in prompts.iter().enumerate() {
             let (name, path) = (prompt.name.clone(), prompt.path.clone());
             let group = format!("context-prompt-{ix}");
@@ -536,20 +478,9 @@ impl ThreadView {
         let mut changed: Vec<SessionFile> = thread.files().iter().filter(|f| f.changed()).cloned().collect();
         changed.sort_by_key(|f| !pending.contains_key(&f.path));
         let read: Vec<SessionFile> = thread.files().iter().filter(|f| !f.changed()).cloned().collect();
-        let commands = ran_commands(thread);
         let mcp = thread.mcp_overview();
         let (mcp_stale, can_restart) = (thread.mcp_stale(), thread.can_restart_agent());
         let sent = thread.rules_sources.clone();
-
-        let section = |title: &str, count: String| {
-            h_flex()
-                .gap_1p5()
-                .px_3()
-                .pt_2()
-                .pb_1()
-                .child(Label::new(title.to_string()).size(LabelSize::XSmall).weight(FontWeight::SEMIBOLD).color(Color::Muted))
-                .child(Label::new(count).size(LabelSize::XSmall).color(Color::Muted))
-        };
 
         let header = h_flex()
             .justify_between()
@@ -577,8 +508,8 @@ impl ThreadView {
 
         if let Some(items) = plan {
             let done = items.iter().filter(|(_, status)| status == "completed").count();
-            body = body.child(section("PLAN", format!("{done}/{}", items.len())));
-            for (text, status) in items {
+            body = body.child(self.section_header("PLAN", format!("{done}/{}", items.len()), cx));
+            for (text, status) in items.into_iter().filter(|_| !self.is_folded("PLAN")) {
                 let icon = match status.as_str() {
                     "completed" => Icon::new(IconName::Check).size(IconSize::XSmall).color(Color::Success).into_any_element(),
                     "in_progress" if busy => super::turns::spinner(IconSize::XSmall, Color::Accent),
@@ -665,57 +596,47 @@ impl ThreadView {
                 .collect()
         };
 
+        // Files: the first few of each list (those waiting for review first), all on demand.
         if !changed.is_empty() {
             let waiting = changed.iter().filter(|f| pending.contains_key(&f.path)).count();
-            let count = if waiting > 0 { format!("{} · {waiting} to review", changed.len()) } else { changed.len().to_string() };
-            body = body.child(section("CHANGED", count)).children(rows(changed, cx));
+            let (added, removed) = changed.iter().filter_map(|f| pending.get(&f.path)).fold((0, 0), |(a, r), (x, y)| (a + x, r + y));
+            let mut count = changed.len().to_string();
+            if waiting > 0 {
+                count.push_str(&format!(" · {waiting} to review · +{added} −{removed}"));
+            }
+            body = body.child(self.section_header("CHANGED", count, cx));
+            if !self.is_folded("CHANGED") {
+                let total = changed.len();
+                let hidden = if self.expanded.contains("changed") { 0 } else { total.saturating_sub(CHANGED_SHOWN) };
+                body = body.children(rows(changed.into_iter().take(total - hidden).collect(), cx));
+                body = body.children(self.show_all_row("changed", hidden, total, cx));
+            }
         }
         if !read.is_empty() {
-            body = body.child(section("READ", read.len().to_string())).children(rows(read, cx));
+            body = body.child(self.section_header("READ", read.len().to_string(), cx));
+            if !self.is_folded("READ") {
+                let total = read.len();
+                let hidden = if self.expanded.contains("read") { 0 } else { total.saturating_sub(READ_SHOWN) };
+                // The latest reads first: what the agent looks at now.
+                body = body.children(rows(read.into_iter().rev().take(total - hidden).collect(), cx));
+                body = body.children(self.show_all_row("read", hidden, total, cx));
+            }
         }
 
-        if !commands.is_empty() {
-            let failed = commands.iter().filter(|c| c.state == RunState::Failed).count();
-            let count = if failed > 0 { format!("{} · {failed} failed", commands.len()) } else { commands.len().to_string() };
-            body = body.child(section("COMMANDS", count));
-            let earlier = commands.len().saturating_sub(COMMANDS_SHOWN);
-            if earlier > 0 {
-                body = body.child(div().px_3().child(Label::new(format!("{earlier} earlier")).size(LabelSize::XSmall).color(Color::Muted)));
-            }
-            for (ix, command) in commands.into_iter().skip(earlier).enumerate() {
-                let icon = match command.state {
-                    RunState::Running => super::turns::spinner(IconSize::XSmall, Color::Accent),
-                    RunState::Waiting => Icon::new(IconName::Warning).size(IconSize::XSmall).color(Color::Warning).into_any_element(),
-                    RunState::Done => Icon::new(IconName::Check).size(IconSize::XSmall).color(Color::Muted).into_any_element(),
-                    RunState::Failed => Icon::new(IconName::Close).size(IconSize::XSmall).color(Color::Error).into_any_element(),
-                };
-                let tooltip = match command.state {
-                    RunState::Running => "Running: click to see it in the conversation",
-                    RunState::Waiting => "Waiting for you: click to see it in the conversation",
-                    RunState::Done => "Click to see it and its output in the conversation",
-                    RunState::Failed => "It failed: click to see it and its output in the conversation",
-                };
-                let entry = command.entry;
-                body = body.child(
-                    h_flex()
-                        .id(("context-command", ix))
-                        .gap_1p5()
-                        .px_3()
-                        .h(ui::rems_from_px(24_f32))
-                        .cursor_pointer()
-                        .hover(|el| el.bg(colors.element_hover))
-                        .tooltip(Tooltip::text(tooltip))
-                        .child(div().flex_none().w(px(16.)).flex().justify_center().child(icon))
-                        .child(div().flex_1().min_w_0().child(Label::new(command.text).size(LabelSize::Small).buffer_font(cx).color(if command.state == RunState::Failed { Color::Error } else { Color::Default }).truncate()))
-                        .on_click(cx.listener(move |this, _, _, cx| this.reveal_entry(entry, cx))),
-                );
-            }
-        }
+        let activity = self.render_activity(cx);
+        body = body.children(activity);
+        let session = self.render_session(cx);
+        body = body.children(session);
+        let savers = self.render_savers(cx);
+        body = body.children(savers);
 
         let on = mcp.iter().filter(|s| matches!(s.state, McpState::Given | McpState::Waiting | McpState::Pending | McpState::SignIn | McpState::NotSignedIn)).count();
         let count = if on == mcp.len() { on.to_string() } else { format!("{on}/{}", mcp.len()) };
         let mcp_rows = self.render_mcp(mcp, mcp_stale, can_restart, cx);
-        body = body.child(section("MCP SERVERS", count)).children(mcp_rows);
+        body = body.child(self.section_header("MCP SERVERS", count, cx));
+        if !self.is_folded("MCP SERVERS") {
+            body = body.children(mcp_rows);
+        }
         let guidance_rows = self.render_guidance(&sent, cx);
         body = body.children(guidance_rows);
 
@@ -728,7 +649,7 @@ impl ThreadView {
         Some(
             IconButton::new("thread-context-toggle", if shown { IconName::ThreadsSidebarRightOpen } else { IconName::ThreadsSidebarRightClosed })
                 .icon_size(IconSize::Small)
-                .tooltip(Tooltip::text(if shown { "Hide the thread's context" } else { "The thread's context: its plan, the files the agent touched and its MCP servers" }))
+                .tooltip(Tooltip::text(if shown { "Hide the thread's context" } else { "The thread's context: its plan, the files the agent touched, what it did, the session's numbers, ways to save context and its MCP servers" }))
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_context(cx)))
                 .into_any_element(),
         )

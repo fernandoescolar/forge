@@ -33,6 +33,32 @@ impl Thread {
         self.system(format!("Handing the thread from {from} to {to}."), Color::Muted);
         self.connect(window, cx);
     }
+
+    /// Goes on in a fresh session of the same agent, which starts from a summary of the
+    /// thread instead of all of it: the conversation stays on screen, the context empties.
+    pub fn fresh_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.status, Status::Ready) {
+            self.system("Wait for the agent to finish before starting a fresh session.", Color::Warning);
+            return self.changed(cx);
+        }
+        let from = self.agent_label();
+        let requests: Vec<String> = self.entries.iter().filter_map(|e| if let Entry::User(text, _) = e { Some(text.clone()) } else { None }).collect();
+        let last_answer = self.entries.iter().rev().find_map(|e| if let Entry::Agent(md) = e { Some(md.read(cx).source().to_string()) } else { None });
+        let plan = self.entries.iter().rev().find_map(|e| if let Entry::Plan(_, items) = e { Some(items.clone()) } else { None }).unwrap_or_default();
+        let changed: Vec<String> = self.changes.iter().map(|c| c.path.strip_prefix(&self.root).unwrap_or(&c.path).display().to_string()).collect();
+        let summary = handoff_summary(&from, &requests, last_answer.as_deref(), &plan, &changed);
+        let summary = summary.replacen(&format!("You take over this conversation from another agent ({from})."), "This conversation goes on in a fresh session of yours, to keep the context small.", 1);
+        self.handoff_context = Some(summary);
+        self.disconnect(cx);
+        self.resume = None;
+        self.agent_name = None;
+        self.rules_sent = false;
+        self.reads_seen.clear();
+        self.restart_keeping_transcript = true;
+        self.queued_prompt = Some("Carry on with this conversation in this fresh session: say in a line where it stands, then wait for the user.".into());
+        self.system(format!("Fresh session of {from}, with a summary of the thread so far."), Color::Muted);
+        self.connect(window, cx);
+    }
 }
 
 /// What an agent taking a thread over gets: what the user asked, what the previous agent

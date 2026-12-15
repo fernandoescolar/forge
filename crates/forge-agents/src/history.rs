@@ -54,6 +54,9 @@ pub struct SessionRecord {
     /// The MCP servers turned off for this thread, by name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mcp_off: Vec<String>,
+    /// What the agent did, step by step (see `thread::activity`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub activity: Vec<crate::thread::activity::ActivityItem>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -203,6 +206,7 @@ mod tests {
             entries,
             files: vec![],
             mcp_off: vec![],
+            activity: vec![],
         }
     }
 

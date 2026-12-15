@@ -33,6 +33,7 @@ use terminal_view::TerminalView;
 use ui::Color;
 use workspace::Workspace;
 
+pub(crate) mod activity;
 mod checks;
 mod files;
 pub(crate) mod forms;
@@ -42,6 +43,7 @@ mod permission_requests;
 mod persistence;
 mod proposals;
 mod review;
+pub(crate) mod savers;
 mod session_config;
 mod side_sessions;
 mod sign_in;
@@ -198,6 +200,20 @@ pub struct Usage {
     pub cached_read: u64,
     pub thought: u64,
     pub turns: u32,
+    /// Each turn's tokens, and the context and cost after it, oldest first.
+    pub per_turn: Vec<TurnUsage>,
+}
+
+/// One turn's tokens (see [`Usage::per_turn`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TurnUsage {
+    pub input: u64,
+    pub output: u64,
+    pub cached_read: u64,
+    /// The context window in use once it ended.
+    pub context_used: Option<u64>,
+    /// The session's cost once it ended.
+    pub cost: Option<f64>,
 }
 
 impl Usage {
@@ -234,6 +250,7 @@ impl Usage {
         self.cached_read += n("cachedReadTokens");
         self.thought += n("thoughtTokens");
         self.turns += 1;
+        self.per_turn.push(TurnUsage { input: n("inputTokens"), output: n("outputTokens"), cached_read: n("cachedReadTokens"), context_used: self.context_used, cost: self.cost.as_ref().map(|(a, _)| *a) });
     }
 }
 
@@ -527,6 +544,13 @@ pub struct Thread {
     worktree: Option<crate::worktree::AgentWorktree>,
     /// Its worktree was removed: there is nowhere left to work.
     ended: bool,
+    /// What the agent did, step by step, with times (see `activity`).
+    pub(crate) activity: activity::ActivityLog,
+    /// What keeps the context small (see `savers`), and what they keep track of.
+    savers: savers::Savers,
+    reads_seen: savers::ReadsSeen,
+    /// The turn that compacted the conversation on its own last (see `savers`).
+    auto_compacted_at: Option<u32>,
 }
 
 impl EventEmitter<ThreadEvent> for Thread {}
@@ -644,6 +668,12 @@ impl Thread {
         // They follow agents.json while the thread is open (the agent, when it starts again).
         let mcp_subscription = crate::settings::try_global(cx).map(|settings| cx.observe(&settings, |this: &mut Self, settings, cx| this.set_mcp_configs(settings.read(cx).config().mcp_servers.clone(), cx)));
         let agents = config.as_ref().map(|c| c.agents.clone()).unwrap_or_default();
+        // The activity log follows the entries, whatever changed them.
+        cx.observe_self(|this: &mut Self, cx| this.sync_activity(cx)).detach();
+        let savers = savers::savers_by_default(cx);
+        if let Some(registration) = &forge_mcp {
+            registration.set_lean_shell(savers.lean_output);
+        }
         Self {
             runtime,
             selected: config.as_ref().map(|c| c.default_index()).unwrap_or(0),
@@ -732,6 +762,10 @@ impl Thread {
             config,
             worktree,
             ended: false,
+            activity: Default::default(),
+            savers,
+            reads_seen: Default::default(),
+            auto_compacted_at: None,
         }
     }
 
@@ -988,6 +1022,9 @@ impl Thread {
             self.mcp_calls.clear();
             self.mcp_counted.clear();
             self.entries.clear();
+            self.activity.clear();
+            self.reads_seen.clear();
+            self.auto_compacted_at = None;
             self.checkpoints.clear();
             self.started_at = history::now();
         }
@@ -1317,6 +1354,7 @@ impl Thread {
                 if let Some(usage) = result.as_ref().ok().and_then(|r| r.get("usage")) {
                     this.usage.add_turn(usage);
                 }
+                let ended_well = result.as_ref().ok().is_some_and(|r| matches!(r.get("stopReason").and_then(Value::as_str), Some("end_turn") | None));
                 this.refresh_plan_usage(cx);
                 match result {
                     Ok(r) => match r.get("stopReason").and_then(Value::as_str) {
@@ -1334,9 +1372,13 @@ impl Thread {
                         }
                     }
                 }
+                this.sync_activity(cx);
                 this.persist(cx);
                 this.check_changed_files(cx);
                 this.send_next_queued(cx);
+                if ended_well {
+                    this.maybe_auto_compact(cx);
+                }
                 this.changed(cx);
             }, cx))
             .ok();
@@ -1903,6 +1945,9 @@ impl Thread {
                 let servers = self.mcp_server_names();
                 let (title, command) = tool_title(&u, &self.root, &servers);
                 self.count_mcp_call(&u, &servers);
+                if let (Some(id), Some(meta)) = (str_of("toolCallId"), activity::tool_meta(&u, &servers)) {
+                    self.activity.meta.insert(id, meta);
+                }
                 self.entries.push(Entry::Tool {
                     id: str_of("toolCallId").unwrap_or_default(),
                     title: title.unwrap_or_else(|| "Tool call".into()),
@@ -1975,6 +2020,9 @@ impl Thread {
             }
             "compaction_update" => {
                 let id = str_of("compactionId").unwrap_or_else(|| "compaction".into());
+                self.activity.meta.insert(id.clone(), activity::ToolMeta { kind: activity::ActivityKind::Compaction, detail: None, hidden: false });
+                // What the agent read before is gone from its context.
+                self.reads_seen.clear();
                 let summary = u.get("summary").and_then(Value::as_array).map(|parts| parts.iter().filter_map(|p| p.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join("\n\n")).filter(|s| !s.is_empty());
                 let (status, detail) = match str_of("status").as_deref() {
                     Some("completed") => ("completed", summary),

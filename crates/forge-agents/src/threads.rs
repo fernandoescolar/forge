@@ -5,6 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+mod activity_panel;
 mod context_panel;
 mod search;
 mod turns;
@@ -325,6 +326,11 @@ pub struct ThreadView {
     context_open: bool,
     /// Opened by hand, so it shows even with nothing in it yet.
     context_asked: bool,
+    /// The context panel's sections the user folded (by title), the lists shown whole
+    /// ("changed", "read", "activity") and the kind of step the activity shows (all: `None`).
+    collapsed: HashSet<String>,
+    expanded: HashSet<&'static str>,
+    activity_filter: Option<crate::thread::activity::ActivityKind>,
     /// Adding an MCP server from the context panel.
     mcp_form: Option<context_panel::McpForm>,
     /// The instructions, memory, skills and prompts the panel lists, as last read.
@@ -458,6 +464,9 @@ impl ThreadView {
             follow_hidden: !follow_by_default(cx),
             context_open: context_panel::context_by_default(cx),
             context_asked: false,
+            collapsed: activity_panel::collapsed_by_default(cx),
+            expanded: HashSet::new(),
+            activity_filter: None,
             mcp_form: None,
             guidance: Default::default(),
             guidance_at: None,
@@ -2249,6 +2258,33 @@ mod tests {
             cx.run_until_parked();
         }
         wait_for(cx, &thread, "the changes", |t| t.changes.len() == 2).await;
+
+        // What the agent did, step by step: the message each step answers, and its time.
+        use crate::thread::activity::ActivityKind;
+        cx.run_until_parked();
+        let steps = thread.read_with(cx, |t, _| t.steps().iter().map(|s| (s.kind, s.turn, s.finished.is_some())).collect::<Vec<_>>());
+        assert!(steps.contains(&(ActivityKind::Read, 1, true)), "{steps:?}");
+        // (The mock's edits are writes through Forge, without a tool call: the changes list them.)
+        assert!(steps.iter().all(|(kind, ..)| *kind != ActivityKind::Edit), "{steps:?}");
+        assert_eq!(thread.read_with(cx, |t, _| t.usage.per_turn.len()), 4, "each turn's tokens");
+        // Every list whole, one kind only, a section folded: they all paint.
+        view.update(cx, |v, _| {
+            v.expanded.extend(["changed", "read", "activity"]);
+            v.activity_filter = Some(ActivityKind::Read);
+        });
+        draw(&view, cx);
+        view.update(cx, |v, _| {
+            v.collapsed.insert("SESSION".into());
+            v.activity_filter = None;
+        });
+        draw(&view, cx);
+        assert!(view.read_with(cx, |v, _| v.is_folded("SESSION")));
+        let savers = thread.read_with(cx, |t, _| t.savers());
+        thread.update(cx, |t, cx| t.set_savers(crate::thread::savers::Savers { lean_output: true, ..savers }, cx));
+        assert!(thread.read_with(cx, |t, _| t.savers().lean_output));
+        assert!(cx.update(|_, cx| crate::thread::savers::savers_by_default(cx).lean_output), "the next threads' too");
+        draw(&view, cx);
+
         let files = |cx: &mut VisualTestContext| thread.read_with(cx, |t, _| t.files().iter().map(|f| (f.path.file_name().unwrap().to_string_lossy().into_owned(), f.read, f.written, f.created)).collect::<Vec<_>>());
         assert_eq!(files(cx), vec![("a.txt".to_string(), true, true, false), ("b.txt".to_string(), false, true, true)]);
         assert_eq!(thread.read_with(cx, |t, _| t.current_plan().map(<[_]>::to_vec)), Some(vec![("main step".to_string(), "pending".to_string())]));
@@ -2269,7 +2305,12 @@ mod tests {
         // (Each turn saved it too, with the files as they stood then.)
         loop {
             let saved = thread.read_with(cx, |t, _| t.history().into_iter().next()).and_then(|s| crate::history::load(&s.file).ok());
-            if saved.is_some_and(|s| s.files.len() == 1 && s.files[0].read && s.files[0].written) {
+            if let Some(saved) = saved.filter(|s| s.files.len() == 1 && s.files[0].read && s.files[0].written) {
+                // The steps too: opened again, they are the saved session's.
+                assert!(saved.activity.iter().any(|s| s.kind == ActivityKind::Read), "{:?}", saved.activity);
+                let mut log = crate::thread::activity::ActivityLog::default();
+                log.restore(saved.activity.clone());
+                assert!(log.items.iter().all(|s| s.key.starts_with("saved:") && !s.state.is_open()));
                 break;
             }
             cx.executor().timer(std::time::Duration::from_millis(20)).await;
@@ -4126,8 +4167,10 @@ mod tests {
         thread.update_in(cx, |t, window, cx| t.handle_tool_request(request, window, cx));
         let card = thread.read_with(cx, |t, _| t.entries.iter().rposition(|e| matches!(e, Entry::Command { .. })).expect("a card"));
         assert!(thread.read_with(cx, |t, _| matches!(&t.entries[card], Entry::Command { state: crate::forge_tools::EditState::Waiting, terminal: None, .. })), "it asks first");
-        let listed = |cx: &mut VisualTestContext| thread.read_with(cx, |t, _| context_panel::ran_commands(t).into_iter().map(|c| (c.entry, c.text, c.state)).collect::<Vec<_>>());
-        assert_eq!(listed(cx), vec![(card, "echo first; sleep 0.3; echo second".to_string(), context_panel::RunState::Waiting)], "the context panel lists it");
+        use crate::thread::activity::{ActivityKind, ActivityState};
+        cx.run_until_parked();
+        let listed = |cx: &mut VisualTestContext| thread.read_with(cx, |t, _| t.steps().iter().filter(|s| s.kind == ActivityKind::Command).map(|s| (t.activity_entry(&s.key), s.label.clone(), s.state, s.finished.is_some())).collect::<Vec<_>>());
+        assert_eq!(listed(cx), vec![(Some(card), "echo first; sleep 0.3; echo second".to_string(), ActivityState::Waiting, false)], "the activity lists it, once");
         // Called through Forge's server: counted as its use.
         assert_eq!(thread.read_with(cx, |t, _| t.mcp_overview().into_iter().find(|s| s.builtin).map(|s| s.calls)), Some(1));
 
@@ -4137,7 +4180,8 @@ mod tests {
         wait_for(cx, &thread, "the command to end", |t| matches!(&t.entries[card], Entry::Command { exit: Some(_), .. })).await;
         let text = answer.await.unwrap().unwrap();
         assert!(text.starts_with("Exit code 0.") && text.contains("first") && text.contains("second"), "{text}");
-        assert_eq!(listed(cx)[0].2, context_panel::RunState::Done);
+        cx.run_until_parked();
+        assert_eq!((listed(cx)[0].2, listed(cx)[0].3), (ActivityState::Done, true), "done, with its time");
         draw(&view, cx);
         view.update(cx, |v, cx| v.reveal_entry(card, cx));
     }

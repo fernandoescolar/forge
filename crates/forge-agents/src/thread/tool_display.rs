@@ -163,7 +163,7 @@ fn readable_title(title: &str, u: &Value, root: &std::path::Path, servers: &[Str
 /// `command` as the user reads it: see [`tool_title`].
 fn tidy_command(command: &str, root: &std::path::Path) -> String {
     // A command Forge's hook ran through its tools: what it ran, not Forge's command line.
-    if let Some(described) = crate::shell_translate::describe(command) {
+    if let Some(described) = crate::shell_translate::describe(command).or_else(|| crate::lean::describe(command)) {
         return described;
     }
     let mut rest = command.trim();

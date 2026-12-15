@@ -90,6 +90,10 @@ fn main() {
         let args: Vec<String> = std::env::args().skip(2).collect();
         std::process::exit(forge_agents::shell_translate::run_exec(&args));
     }
+    if std::env::args().nth(1).as_deref() == Some(forge_agents::lean::SHELL_ARG) {
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        std::process::exit(forge_agents::lean::run_shell(&args));
+    }
 
     // Same filtering and stderr output as before; the Output panel also gets a copy.
     forge_output::app_log::install(env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info,zbus=warn,tracing::span=warn")));

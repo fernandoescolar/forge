@@ -25,6 +25,7 @@ pub mod forge_mcp;
 mod forge_tools;
 mod guidance;
 mod history;
+pub mod lean;
 mod library;
 mod mentions;
 pub mod permissions;

@@ -35,6 +35,7 @@ impl Thread {
             entries,
             files: self.files.clone(),
             mcp_off: self.mcp_off.iter().cloned().collect(),
+            activity: self.activity.items.clone(),
         }
     }
 
@@ -115,6 +116,7 @@ impl Thread {
             _ => None,
         }).collect();
         self.files = record.files.clone();
+        self.activity.restore(record.activity.clone());
         self.mcp_off = record.mcp_off.iter().cloned().collect();
         self.started_at = record.started_at;
         self.user_title = record.user_title.clone();
@@ -191,6 +193,7 @@ impl Thread {
             entries: vec![],
             files: vec![],
             mcp_off: vec![],
+            activity: vec![],
         };
         self.open_record(record, cx);
         self.importing = true;
