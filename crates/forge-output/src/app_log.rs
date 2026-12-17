@@ -68,6 +68,13 @@ pub fn lines_since(seen: u64) -> (Vec<String>, u64) {
     (buffer.lines.iter().skip(skip).cloned().collect(), buffer.total)
 }
 
+/// The last `n` lines, unless the buffer is locked right now (by a panicking thread, say):
+/// for a crash report, which must not wait.
+pub fn try_recent(n: usize) -> Option<Vec<String>> {
+    let buffer = BUFFER.try_lock().ok()?;
+    Some(buffer.lines.iter().skip(buffer.lines.len().saturating_sub(n)).cloned().collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

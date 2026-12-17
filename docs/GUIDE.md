@@ -17,6 +17,7 @@ Forge is the opinionated IDE for real-world .NET, Go, Rust and JavaScript develo
 - [Database Explorer](#database-explorer)
 - [Containers](#containers)
 - [Extensions](#extensions)
+- [When something goes wrong](#when-something-goes-wrong)
 
 ## Install and update
 
@@ -197,6 +198,21 @@ When you save a palette, its theme reloads. Syntax scopes inherit from their pre
 ## Run and debug
 
 Pick what to run in the title bar (.NET apps and tests, Rust, Go, `package.json` scripts and Python programs), then Run or Debug. Scripts run with the package manager the project uses (its `packageManager` field or lockfile: npm, pnpm, Yarn or Bun). Python programs are the top-level files of a project with an `if __name__ == "__main__":` block, packages with a `__main__.py`, and Django's `manage.py runserver`; they run with the project's `.venv` (or `venv`) when it has one. A .NET app with several launch profiles in `Properties/launchSettings.json` gets a target per profile; Run and Debug both apply its environment variables, URLs and arguments; the flame button runs a .NET app with hot reload (see [.NET](#net)). The last test result stays next to it.
+
+**Run environments.** The project's `.forge/run.json` (Run › *Edit Run Environments…* creates it) names environments: `.env` files, variables and program arguments that Run, Hot Reload and Debug add to the target's process. Choose one at the bottom of the run menu in the title bar (or Run › *Select Run Environment…*); its name shows next to the target. Entries under `"targets"`, by the target's name in that menu, apply to that target in every environment, and per environment under their own `"environments"`. Your own changes go in `.forge/run.user.json`, which wins over the shared file. A value can use `${env:NAME}` (Forge's environment) and `${secret:NAME}`: a secret kept in the system keychain for the project, never in a file. Run › *Set Run Secret…* saves one, and Forge asks for any a run needs that isn't set yet. (The Tests panel doesn't use run environments.)
+
+```jsonc
+{
+  "default": "dev",
+  "environments": {
+    "dev":     { "envFile": ".env", "env": { "ASPNETCORE_ENVIRONMENT": "Development" } },
+    "staging": { "envFile": [".env", ".env.staging"], "env": { "API_KEY": "${secret:STAGING_API_KEY}" } }
+  },
+  "targets": { "Api · https": { "env": { "Logging__LogLevel__Default": "Debug" }, "args": ["--seed"] } }
+}
+```
+
+**The Output panel** (View › Panels › Output) shows Forge's own log, what Run started (*Run · name*, kept across runs) and each language server's log. Filter by level (lines with no level of their own, like a stack trace's, go with the record above them) and by text. JSON and logfmt records (Serilog, Microsoft.Extensions.Logging, zap, pino, tracing…) show as readable lines, with the time, level, category, message and the other fields; the `{}` button shows them as written. Enter (or the ↗ button) on a line that points at code, such as a stack frame, a compiler message or a Python traceback, opens that file at that line.
 
 File-based .NET apps (a single `.cs` that opens with `#:` directives, run with `dotnet run --file`) are targets too, with a target per profile of their `app.run.json`, and debug like any other app. **Aspire** app hosts, a project or a single-file `apphost.cs` with `#:sdk Aspire.AppHost.Sdk`, come first in the list. Forge also finds them in the `.aspire` folder and wherever the Aspire CLI is set up to look (`appHost.path` in `aspire.config.json`, or `appHostPath` in `.aspire/settings.json`), and takes a single-file app host's profiles from `aspire.config.json` when it has no `apphost.run.json`. While one runs, the title bar shows a button that opens its dashboard already signed in (also Run › Open Aspire Dashboard). Debug runs the app host in a terminal and each of its .NET projects (and file-based apps) under the debugger, as Aspire asks for them: breakpoints work in every service, their output still reaches the dashboard, and Stop ends the app host and all of them. Containers and other resources run as usual.
 
@@ -405,6 +421,8 @@ Git › *Changes* is the Git panel (stage, commit, push), *History* the commit g
 
 **Tags.** Git › *Create Tag…* tags the current commit (HEAD); to tag another one, right-click it in the History panel (or in the Git panel's commit list) and choose *Create Tag…*. Give it a name and, optionally, a message, which makes it an annotated tag. Tick *Push it to …* to send it to the branch's remote (`origin` when the branch tracks none) right away; Forge asks for credentials the way it does for a push.
 
+**Rewriting history.** Right-click a commit in the History panel (or in the Git panel's commit list): *Cherry-pick onto …* applies it to the current branch, *Revert Commit* undoes it with a new commit, and *Interactive Rebase from Here…* rewrites it and the commits after it. Git › *Interactive Rebase…* starts with the commits not pushed yet (or the last 15). The dialog lists them oldest first: choose *Pick*, *Reword* (write the new message right there), *Squash*, *Fixup* or *Drop* for each, and reorder them with the arrows (Alt+↑/↓; P, R, S, F and D set the step). Uncommitted changes are stashed for the rebase and put back. When git stops on conflicts, the History panel shows what is in progress with *Continue*, *Skip* and *Abort* (also in Git › *Operation in Progress*); resolve the files in the Git panel or the merge editor, then Continue. The same bar shows for a cherry-pick, revert or merge stopped from the command line.
+
 **Signing off commits.** Projects under the Developer Certificate of Origin (DCO) want each commit signed off: a `Signed-off-by: Name <email>` line, the committer from your git config (`git commit --signoff`). It is the *Sign off commits* setting, on the Settings tab's Commits page: yours applies to every project, and a project's own (saved in its `.forge/git.json`, to commit with it) wins. The Git panel's *Signoff* toggle (in the commit button's menu) and Git › *Sign Off Commits in This Project* turn it on or off for the project. When a project that hasn't chosen has a repository that asks for sign-offs (a `.github/dco.yml` or `DCO` file, a contributing guide that mentions them, or most of its recent commits signed off), Forge offers to turn them on. The commits agents propose follow the same setting: the card has a *Sign off* checkbox showing who signs, and changing it changes it for the project. Agents never write the line themselves; Forge removes any they write.
 
 **Merge conflicts.** Each conflict in the editor has *Use ours*, *Use theirs*, *Use both* and *Resolve with Agent*, which asks a thread to settle that conflict. While the project has conflicts, the status bar offers to resolve all of them with the agent (also Git › *Resolve Conflicts with the Agent*). The agent edits the files; you stage and commit.
@@ -510,6 +528,10 @@ Extensions are also shared as packages: a `.forgeext` file holds an extension wi
 The **Extensions** panel (Tools › Extensions › Extensions Panel) shows a card for each extension: its version and description, where it comes from (*Included with Forge*, *Installed* or *Development*), whether it is running, failed (with the error), disabled or incompatible, the panels it adds (click one to show it), its commands and its themes. The ⋯ button has *Reload*, *Settings* (when it has some), *Enable*/*Disable*, *Install Another Version…* (for registry extensions), *Export as Package…* (a `.forgeext` file to give to someone else), *Reveal in Finder* and, for ones you installed, *Uninstall…*; none needs a restart. The search box filters the list.
 
 What extensions add is also in the menus: their panels under View › Panels, their commands under Tools › *the extension's name* (and in the command palette). Extensions run with your rights (they can read files and run programs), so install only ones you trust. [EXTENSIONS.md](EXTENSIONS.md) explains how to write one.
+
+## When something goes wrong
+
+If Forge stops because of an internal error, it writes a crash report in its data folder (Help › *Show Crash Reports*) and tells you about it the next time it starts. Help › *Create Diagnostics Report…* writes a file with what helps to find out why: Forge's version and system, the versions of git, .NET, Rust, Go, Node, Python, `gh` and Docker, the project's run targets and language servers, your settings, the crash reports and the recent log. Paths under your home folder show as `~`, and values that look like secrets (tokens, passwords, keys) are replaced. It opens in a tab so you can read it before you attach it to an issue. Forge sends none of it anywhere.
 
 ## About Forge
 

@@ -4,6 +4,7 @@
 pub mod app_log;
 pub mod panel;
 pub mod status;
+pub mod structured;
 
 pub use panel::OutputPanel;
 pub use status::LanguageServerStatus;

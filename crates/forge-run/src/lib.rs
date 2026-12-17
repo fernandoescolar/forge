@@ -5,6 +5,9 @@
 pub mod aspire;
 #[cfg(feature = "ui")]
 pub mod controller;
+#[cfg(feature = "ui")]
+pub mod environment_ui;
+pub mod environments;
 pub mod host;
 pub mod targets;
 
@@ -16,5 +19,6 @@ pub use controller::{Debug, OpenDashboard, Run, RunController, State, Stop, Watc
 #[cfg(feature = "ui")]
 pub fn init(cx: &mut gpui::App) {
     controller::init(cx);
+    environment_ui::init(cx);
     agent_tools::init(cx);
 }

@@ -23,6 +23,7 @@ mod settings_view;
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 mod single_instance;
 mod debug_console;
+mod diagnostics;
 mod open_editors;
 mod search_everywhere;
 mod todo_panel;
@@ -105,6 +106,8 @@ fn main() {
     // Keep Forge's settings, database and caches apart from an installed Zed.
     let data_dir = forge_remote_server::data_dir();
     paths::set_custom_data_dir(&data_dir.to_string_lossy());
+    // A panic leaves a crash report in the data folder, offered at the next start.
+    diagnostics::install_panic_hook();
     // Forge's own server on remote hosts, apart from Zed's.
     forge_remote_server::use_forge_names();
 
@@ -257,6 +260,7 @@ fn main() {
         local_history::init(cx);
         settings_view::init(cx);
         external_changes::init(cx);
+        diagnostics::init(cx);
         titlebar::init(cx);
         // Extension panels and commands appear in the menus: set them again when they change.
         if let Some(host) = forge_extension_host::ExtensionHost::global(cx) {
@@ -512,6 +516,8 @@ fn bind_forge_keys(cx: &mut App) {
     }
     // After the code actions: in a .http file ⌘↩ sends the request.
     forge_http::bind_keys(cx);
+    // Enter on a line of the Output panel opens the place it points at.
+    forge_output::panel::bind_keys(cx);
     // Bookmarks, as in Visual Studio (Zed's keymap has none; its ⌘K ⌘P and ⌘K ⌘W are taken).
     {
         use editor::actions as ed;

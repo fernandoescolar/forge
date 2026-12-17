@@ -35,6 +35,9 @@ pub struct HistoryPanel {
     focus_handle: FocusHandle,
     position: DockPosition,
     graph: Option<(RepositoryId, Entity<GitGraph>)>,
+    /// The rebase, cherry-pick, revert or merge the active repository is in the middle of.
+    ongoing: Option<crate::rewrite::Ongoing>,
+    ongoing_check: Option<gpui::Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -46,6 +49,9 @@ impl HistoryPanel {
             if matches!(event, GitStoreEvent::ActiveRepositoryChanged(_) | GitStoreEvent::RepositoryAdded | GitStoreEvent::RepositoryRemoved(_)) {
                 this.sync_graph(window, cx);
             }
+            if matches!(event, GitStoreEvent::ActiveRepositoryChanged(_) | GitStoreEvent::RepositoryUpdated(..) | GitStoreEvent::ConflictsUpdated) {
+                this.check_ongoing(cx);
+            }
         });
         let mut panel = Self {
             project,
@@ -53,14 +59,40 @@ impl HistoryPanel {
             focus_handle: cx.focus_handle(),
             position: forge_ui::dock_position::load(<Self as Panel>::panel_key(), cx).unwrap_or(DockPosition::Bottom),
             graph: None,
+            ongoing: None,
+            ongoing_check: None,
             _subscriptions: vec![subscription],
         };
         panel.sync_graph(window, cx);
+        panel.check_ongoing(cx);
         panel
     }
 
     pub fn has_graph(&self) -> bool {
         self.graph.is_some()
+    }
+
+    /// Looks again for an operation in progress (git stopped on conflicts) in the active
+    /// repository, for the bar that offers Continue, Skip and Abort.
+    fn check_ongoing(&mut self, cx: &mut Context<Self>) {
+        let dir = (!forge_ui::is_remote(self.project.read(cx)))
+            .then(|| self.project.read(cx).active_repository(cx).map(|repo| repo.read(cx).work_directory_abs_path.to_path_buf()))
+            .flatten();
+        self.ongoing_check = Some(cx.spawn(async move |this, cx| {
+            // Repository updates come in bursts while git works.
+            cx.background_executor().timer(std::time::Duration::from_millis(200)).await;
+            let ongoing = match dir {
+                Some(dir) => cx.background_spawn(async move { crate::rewrite::ongoing(&dir) }).await,
+                None => None,
+            };
+            this.update(cx, |this, cx| {
+                if this.ongoing != ongoing {
+                    this.ongoing = ongoing;
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
     }
 
     /// Shows the graph of the active repository, replacing it when that changes.
@@ -118,6 +150,7 @@ impl Render for HistoryPanel {
             .size_full()
             .bg(colors.panel_background)
             .child(header)
+            .children(self.ongoing.as_ref().map(|ongoing| crate::rewrite_ui::ongoing_bar(ongoing, cx)))
             .child(body)
     }
 }

@@ -25,6 +25,7 @@ forge-http = { path = "../forge-http" }
 forge-github = { path = "../forge-github" }
 forge-update = { path = "../forge-update" }
 forge-output = { path = "../forge-output" }
+forge-process = { path = "../forge-process" }
 forge-git = { path = "../forge-git" }
 forge-dotnet = { path = "../forge-dotnet" }
 forge-deps = { path = "../forge-deps" }

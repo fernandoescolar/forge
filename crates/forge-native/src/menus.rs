@@ -940,6 +940,9 @@ fn run_menu(state: &MenuState) -> Menu {
         MenuItem::action("Run with Hot Reload", forge_run::Watch),
         MenuItem::action("Stop", forge_run::Stop),
         MenuItem::action("Select What to Run…", SelectRunTarget),
+        MenuItem::action("Select Run Environment…", forge_run::environment_ui::SelectRunEnvironment),
+        MenuItem::action("Edit Run Environments…", forge_run::environment_ui::EditRunEnvironments),
+        MenuItem::action("Set Run Secret…", forge_run::environment_ui::SetRunSecret),
     ];
     if state.has_solution {
         items.extend([
@@ -984,6 +987,13 @@ fn git_menu() -> Menu {
         MenuItem::action("Create Tag…", forge_git::tags::CreateTag),
         MenuItem::action("Stash All", git::StashAll),
         MenuItem::action("Pop Stash", git::StashPop),
+        MenuItem::separator(),
+        MenuItem::action("Interactive Rebase…", forge_git::rewrite_ui::InteractiveRebase),
+        MenuItem::submenu(Menu::new("Operation in Progress").items([
+            MenuItem::action("Continue", forge_git::rewrite_ui::ContinueOperation),
+            MenuItem::action("Skip Commit", forge_git::rewrite_ui::SkipOperationCommit),
+            MenuItem::action("Abort", forge_git::rewrite_ui::AbortOperation),
+        ])),
         MenuItem::separator(),
         MenuItem::action("Blame Current File", git::Blame),
         MenuItem::action("History of Current File", git::FileHistory),
@@ -1106,6 +1116,11 @@ fn mac_help_menu() -> Menu {
         MenuItem::separator(),
     ];
     items.extend(help_references());
+    items.extend([
+        MenuItem::separator(),
+        MenuItem::action("Create Diagnostics Report…", crate::diagnostics::CreateDiagnosticsReport),
+        MenuItem::action("Show Crash Reports", crate::diagnostics::OpenCrashReports),
+    ]);
     Menu::new("Help").items(items)
 }
 
@@ -1117,6 +1132,11 @@ fn other_help_menu() -> Menu {
         MenuItem::separator(),
     ];
     items.extend(help_references());
+    items.extend([
+        MenuItem::separator(),
+        MenuItem::action("Create Diagnostics Report…", crate::diagnostics::CreateDiagnosticsReport),
+        MenuItem::action("Show Crash Reports", crate::diagnostics::OpenCrashReports),
+    ]);
     items.extend([
         MenuItem::separator(),
         MenuItem::action("Check for Updates…", forge_update::CheckForUpdates),
@@ -1381,6 +1401,7 @@ mod tests {
             crate::titlebar::init(cx);
             crate::windows::init(cx);
             crate::remote::init(cx);
+            crate::diagnostics::init(cx);
         });
         let project = project::Project::test(params.fs.clone(), [], cx).await;
         let window = cx.add_window(|window, cx| workspace::MultiWorkspace::test_new(project.clone(), window, cx));

@@ -287,9 +287,9 @@ impl ForgeTitleBar {
     /// [target ▾] ▶ 🐞 ■
     fn run_controls(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let controller = self.controller(cx)?;
-        let (target, targets, state, dashboard) = {
+        let (target, targets, state, dashboard, environments, environment, environments_error) = {
             let c = controller.read(cx);
-            (c.selected().cloned(), c.targets().to_vec(), c.state(cx), c.dashboard_url().is_some())
+            (c.selected().cloned(), c.targets().to_vec(), c.state(cx), c.dashboard_url().is_some(), c.environments(), c.environment(), c.environments_error().is_some())
         };
         if targets.is_empty() {
             return None;
@@ -308,12 +308,15 @@ impl ForgeTitleBar {
                             .gap_1()
                             .child(Label::new(kind_label).size(LabelSize::XSmall).color(Color::Muted))
                             .child(Label::new(target_label).size(LabelSize::Small))
+                            .when_some(environment.clone(), |row, env| row.child(Label::new(format!("· {env}")).size(LabelSize::XSmall).color(Color::Accent)))
+                            .when(environments_error, |row| row.child(Icon::new(IconName::Warning).size(IconSize::XSmall).color(Color::Warning)))
                             .child(Icon::new(IconName::ChevronDown).size(IconSize::XSmall).color(Color::Muted)),
                     )
-                    .tooltip(Tooltip::text("What Run and Debug start")),
+                    .tooltip(Tooltip::text("What Run and Debug start, and in which environment")),
             )
             .menu(move |window, cx| {
                 let (targets, selected_id, controller) = (targets.clone(), selected_id.clone(), menu_controller.clone());
+                let (environments, environment) = (environments.clone(), environment.clone());
                 Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
                     let mut last_kind = None;
                     for target in targets {
@@ -328,7 +331,22 @@ impl ForgeTitleBar {
                             controller.update(cx, |c, cx| c.select(id.clone(), cx)).ok();
                         });
                     }
-                    menu
+                    menu = menu.separator().header("Environment");
+                    if !environments.is_empty() {
+                        let none = controller.clone();
+                        menu = menu.toggleable_entry("No environment", environment.is_none(), ui::IconPosition::Start, None, move |_, cx| {
+                            none.update(cx, |c, cx| c.select_environment(None, cx)).ok();
+                        });
+                        for name in environments {
+                            let controller = controller.clone();
+                            let checked = environment.as_ref() == Some(&name);
+                            menu = menu.toggleable_entry(name.clone(), checked, ui::IconPosition::Start, None, move |_, cx| {
+                                controller.update(cx, |c, cx| c.select_environment(Some(name.clone()), cx)).ok();
+                            });
+                        }
+                    }
+                    menu.action("Edit Run Environments…", Box::new(forge_run::environment_ui::EditRunEnvironments))
+                        .action("Set Run Secret…", Box::new(forge_run::environment_ui::SetRunSecret))
                 }))
             });
 

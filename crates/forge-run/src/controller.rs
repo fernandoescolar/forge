@@ -24,6 +24,7 @@ use util::ResultExt as _;
 use workspace::Workspace;
 
 use crate::aspire::{self, Notification};
+use crate::environments::{self, Prepared, RunConfig};
 use crate::targets::{self, Kind, RunTarget};
 
 /// How long Stop waits after Ctrl+C before it kills what still runs. An Aspire app host
@@ -105,6 +106,12 @@ pub struct RunController {
     aspire: Option<AspireDebug>,
     discovery: Option<Task<()>>,
     watch: Option<Task<()>>,
+    /// The project's run environments (`.forge/run.json`), and why they couldn't be read.
+    config: RunConfig,
+    config_error: Option<String>,
+    /// The environment chosen in the run menu: `Some(None)` is "no environment" on purpose;
+    /// `None`, nothing chosen yet (the files' default applies).
+    environment: Option<Option<String>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -133,7 +140,8 @@ impl RunController {
                         || (file_name == "settings.json" && path.parent().is_some_and(|p| p.file_name() == Some(".aspire")))
                         || this.targets.iter().any(|t| t.is_file_based() && t.manifest.ends_with(path.as_std_path()))
                 });
-                if manifests {
+                let run_files = entries.iter().any(|(path, _, _)| [environments::FILE, environments::USER_FILE].iter().any(|f| path.as_std_path() == Path::new(f)));
+                if manifests || run_files {
                     this.discover(cx);
                 }
             }
@@ -160,6 +168,9 @@ impl RunController {
             aspire: None,
             discovery: None,
             watch: None,
+            config: RunConfig::default(),
+            config_error: None,
+            environment: None,
             _subscriptions: subscriptions,
         };
         this.discover(cx);
@@ -219,6 +230,9 @@ impl RunController {
     fn discover(&mut self, cx: &mut Context<Self>) {
         let project = self.project.clone();
         let key = self.selection_key(cx);
+        let env_key = self.environment_key(cx);
+        let root = self.roots(cx).into_iter().next();
+        let remote = forge_ui::is_remote(self.project.read(cx));
         let kvp = KeyValueStore::global(cx);
         self.discovery = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(300)).await;
@@ -232,17 +246,146 @@ impl RunController {
                 }
                 None => cx.background_spawn(async move { listed.into_iter().flat_map(|(root, files)| targets::discover_in(&root, files)).collect() }).await,
             };
-            let saved = cx.background_spawn(async move { key.and_then(|key| kvp.read_kvp(&key).ok().flatten()) }).await;
+            let (saved, saved_env, config) = cx
+                .background_spawn(async move {
+                    let read = |key: Option<String>| key.and_then(|key| kvp.read_kvp(&key).ok().flatten());
+                    // A remote project's run files are on its host: not read (yet).
+                    let config = match root.filter(|_| !remote) {
+                        Some(root) => RunConfig::load(&root).map_err(|e| format!("{e:#}")),
+                        None => Ok(RunConfig::default()),
+                    };
+                    (read(key), read(env_key), config)
+                })
+                .await;
             let targets: Vec<RunTarget> = found;
             this.update(cx, |this, cx| {
                 if this.selected.is_none() {
                     this.selected = saved;
+                }
+                if this.environment.is_none() {
+                    this.environment = saved_env.map(|e| Some(e).filter(|e| !e.is_empty()));
+                }
+                match config {
+                    Ok(config) => {
+                        this.config = config;
+                        this.config_error = None;
+                    }
+                    Err(error) => {
+                        log::warn!("run environments: {error}");
+                        this.config_error = Some(error);
+                    }
                 }
                 this.targets = targets;
                 cx.notify();
             })
             .ok();
         }));
+    }
+
+    fn environment_key(&self, cx: &App) -> Option<String> {
+        Some(format!("forge-run-environment:{}", self.roots(cx).first()?.display()))
+    }
+
+    /// The project's run environments, in file order.
+    pub fn environments(&self) -> Vec<String> {
+        self.config.environments()
+    }
+
+    /// The environment Run and Debug use: the one chosen, else the files' default.
+    pub fn environment(&self) -> Option<String> {
+        let names = self.environments();
+        match &self.environment {
+            Some(chosen) => chosen.clone().filter(|e| names.contains(e)),
+            None => self.config.default_environment(),
+        }
+    }
+
+    /// Why `.forge/run.json` couldn't be used, if it couldn't.
+    pub fn environments_error(&self) -> Option<&str> {
+        self.config_error.as_deref()
+    }
+
+    /// The first folder of the project, where its `.forge/run.json` is.
+    pub fn root(&self, cx: &App) -> Option<PathBuf> {
+        self.roots(cx).into_iter().next()
+    }
+
+    pub fn select_environment(&mut self, environment: Option<String>, cx: &mut Context<Self>) {
+        if let Some(key) = self.environment_key(cx) {
+            let kvp = KeyValueStore::global(cx);
+            let value = environment.clone().unwrap_or_default();
+            cx.background_spawn(async move { kvp.write_kvp(key, value).await.log_err() }).detach();
+        }
+        self.environment = Some(environment);
+        cx.notify();
+    }
+
+    /// What the run environment adds to `target`'s run, secrets read from the keychain:
+    /// right away when it needs none (the common case), else once they are read.
+    fn prepare(&self, target: &RunTarget, cx: &mut Context<Self>) -> anyhow::Result<Preparing> {
+        if let Some(error) = &self.config_error {
+            anyhow::bail!("{error} (fix it, or pick no environment in the run menu)");
+        }
+        let environment = self.environment();
+        let prepared = self.config.prepare(environment.as_deref(), target)?;
+        let names = prepared.secrets();
+        let process_env = |name: &str| std::env::var(name).ok();
+        if names.is_empty() {
+            return Ok(Preparing::Ready(prepared.resolve(&Default::default(), process_env)));
+        }
+        let root = self.config.root.clone();
+        let reads: Vec<_> = names.iter().map(|name| (name.clone(), cx.read_credentials(&environments::secret_url(&root, name)))).collect();
+        Ok(Preparing::Reading(cx.background_spawn(async move {
+            let mut secrets = std::collections::BTreeMap::new();
+            for (name, read) in reads {
+                if let Some((_, value)) = read.await.with_context(|| format!("reading the run secret {name} from the keychain"))? {
+                    secrets.insert(name, String::from_utf8_lossy(&value).into_owned());
+                }
+            }
+            prepared.resolve(&secrets, |name| std::env::var(name).ok())
+        })))
+    }
+
+    /// Runs `then` with what the run environment adds to `target`, or tells why it can't.
+    fn with_environment(
+        &mut self,
+        target: &RunTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, Prepared, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let prepared = match self.prepare(target, cx) {
+            Ok(task) => task,
+            Err(error) => return self.environment_failed(error, window, cx),
+        };
+        let prepared = match prepared {
+            Preparing::Ready(Ok(prepared)) => return then(self, prepared, window, cx),
+            Preparing::Ready(Err(error)) => return self.environment_failed(error, window, cx),
+            Preparing::Reading(task) => task,
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let prepared = prepared.await;
+            this.update_in(cx, |this, window, cx| match prepared {
+                Ok(prepared) => then(this, prepared, window, cx),
+                Err(error) => this.environment_failed(error, window, cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn environment_failed(&mut self, error: anyhow::Error, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspace.upgrade() else { return };
+        // A secret that isn't set yet: ask for it.
+        let message = format!("{error:#}");
+        if let Some(name) = message.split('“').nth(1).and_then(|rest| rest.split('”').next()).filter(|_| message.contains("run secret"))
+            && let Some(root) = self.root(cx)
+        {
+            let name = name.to_string();
+            workspace.update(cx, |workspace, cx| crate::environment_ui::ask_secret(workspace, root, Some(name), window, cx));
+            return;
+        }
+        workspace.update(cx, |workspace, cx| workspace.show_error(error.context("The run environment can't be used"), cx));
     }
 
     fn test_panel(&self, cx: &App) -> Option<Entity<TestPanel>> {
@@ -284,7 +427,12 @@ impl RunController {
             return;
         }
 
-        self.run_template(target.task_with(&ActiveBuild::get(cx)), &target, window, cx);
+        let template = target.task_with(&ActiveBuild::get(cx));
+        self.with_environment(&target.clone(), window, cx, move |this, prepared, window, cx| {
+            let mut template = template;
+            prepared.apply(&mut template, target.kind);
+            this.run_template(template, &target, window, cx);
+        });
     }
 
     /// Runs the selected target with hot reload, if it can (`RunTarget::watch_task`).
@@ -294,7 +442,11 @@ impl RunController {
             return;
         }
         if let Some(template) = target.watch_task_with(&ActiveBuild::get(cx)) {
-            self.run_template(template, &target, window, cx);
+            self.with_environment(&target.clone(), window, cx, move |this, prepared, window, cx| {
+                let mut template = template;
+                prepared.apply(&mut template, target.kind);
+                this.run_template(template, &target, window, cx);
+            });
         }
     }
 
@@ -410,18 +562,25 @@ impl RunController {
                 }
                 return;
             }
-            return self.debug_aspire(target, window, cx);
+            return self.with_environment(&target.clone(), window, cx, move |this, prepared, window, cx| this.debug_aspire(target, prepared, window, cx));
         }
+        self.with_environment(&target.clone(), window, cx, move |this, prepared, window, cx| this.debug_with(target, prepared, window, cx));
+    }
+
+    fn debug_with(&mut self, target: RunTarget, prepared: Prepared, window: &mut Window, cx: &mut Context<Self>) {
         let Some(workspace) = self.workspace.upgrade() else { return };
         let worktree_id = self.project.read(cx).visible_worktrees(cx).next().map(|t| t.read(cx).id());
-        let template = target.task_with(&ActiveBuild::get(cx));
+        let mut template = target.task_with(&ActiveBuild::get(cx));
+        prepared.apply(&mut template, target.kind);
         let label: gpui::SharedString = format!("Debug {}", target.name).into();
         let scenario = self.project.read(cx).dap_store().update(cx, |store, cx| {
             store.debug_scenario_for_build_task(template, DebugAdapterName(target.kind.debug_adapter().into()), label, cx)
         });
         let context = self.debug_context(Some(target.dir.clone()), cx);
         cx.spawn_in(window, async move |_, cx| {
-            let context = context.await;
+            let mut context = context.await;
+            // The debugger launches the program itself, with the context's environment.
+            context.project_env.extend(prepared.env.iter().cloned());
             let Some(scenario) = scenario.await else {
                 anyhow::bail!("Forge does not know how to debug {}", target.name);
             };
@@ -456,6 +615,12 @@ impl RunController {
         }
         cx.notify();
     }
+}
+
+/// A run's environment: ready, or waiting for its secrets from the keychain.
+enum Preparing {
+    Ready(anyhow::Result<Prepared>),
+    Reading(Task<anyhow::Result<Prepared>>),
 }
 
 /// An Aspire app host being debugged. It runs in a terminal like any run, pointed at an
@@ -510,7 +675,7 @@ impl RunController {
     }
 
     /// Runs the app host with Forge as its IDE endpoint, so its projects get debugged.
-    fn debug_aspire(&mut self, target: RunTarget, window: &mut Window, cx: &mut Context<Self>) {
+    fn debug_aspire(&mut self, target: RunTarget, prepared: Prepared, window: &mut Window, cx: &mut Context<Self>) {
         let (endpoint, mut requests) = match aspire::Endpoint::start() {
             Ok(started) => started,
             Err(error) => {
@@ -519,6 +684,7 @@ impl RunController {
             }
         };
         let mut template = target.task_with(&ActiveBuild::get(cx));
+        prepared.apply(&mut template, target.kind);
         template.label = format!("Debug {}", target.name);
         template.env.extend(endpoint.env());
         let profile = target.entry.clone().or_else(|| forge_languages::launch_settings::profile(&target.manifest, None).map(|p| p.name));

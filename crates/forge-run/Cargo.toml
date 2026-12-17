@@ -10,7 +10,7 @@ description = "Run targets and run/debug/stop controls for Forge"
 default = ["ui"]
 # The run / debug / stop controls, Aspire and the agents' tools. The remote server runs
 # target discovery (`host.rs`) without them.
-ui = ["dep:forge-ui", "dep:async-net", "dep:async-tungstenite", "dep:dap", "dep:db", "dep:project", "dep:terminal", "dep:terminal_view", "dep:util", "dep:uuid", "dep:workspace", "forge-languages/ui", "forge-tests/ui"]
+ui = ["dep:forge-ui", "dep:editor", "dep:menu", "dep:theme", "dep:ui", "dep:async-net", "dep:async-tungstenite", "dep:dap", "dep:db", "dep:project", "dep:terminal", "dep:terminal_view", "dep:util", "dep:uuid", "dep:workspace", "forge-languages/ui", "forge-tests/ui"]
 
 [dependencies]
 forge-ui = { path = "../forge-ui", optional = true }
@@ -18,6 +18,10 @@ anyhow.workspace = true
 async-net = { version = "2", optional = true }
 async-tungstenite = { version = "0.33", optional = true }
 dap = { path = "../../vendor/zed/crates/dap", optional = true }
+editor = { path = "../../vendor/zed/crates/editor", optional = true }
+menu = { path = "../../vendor/zed/crates/menu", optional = true }
+theme = { path = "../../vendor/zed/crates/theme", optional = true }
+ui = { path = "../../vendor/zed/crates/ui", optional = true }
 db = { path = "../../vendor/zed/crates/db", optional = true }
 forge-languages = { path = "../forge-languages", default-features = false }
 forge-host = { path = "../forge-host" }
@@ -29,6 +33,7 @@ project = { path = "../../vendor/zed/crates/project", optional = true }
 serde.workspace = true
 smol = "2"
 serde_json.workspace = true
+serde_json_lenient = { version = "0.2", features = ["preserve_order"] }
 task = { path = "../../vendor/zed/crates/task" }
 terminal = { path = "../../vendor/zed/crates/terminal", optional = true }
 terminal_view = { path = "../../vendor/zed/crates/terminal_view", optional = true }

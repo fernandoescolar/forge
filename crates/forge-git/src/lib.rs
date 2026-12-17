@@ -1,13 +1,16 @@
 //! Git in Forge: Zed's git panel, blame and file history, plus a History panel (the commit
 //! graph), a three-pane merge editor, creating tags, signing off commits (a setting a project can share),
 //! an offer to `git init` folders that aren't repositories yet and a background fetch, so
-//! the title bar can show commits waiting on the server.
+//! the title bar can show commits waiting on the server. Cherry-pick, revert and an
+//! interactive rebase rewrite history (`rewrite`), with Continue / Skip / Abort when git stops.
 
 mod auto_fetch;
 pub mod conflicts;
 pub mod history;
 pub mod init;
 pub mod merge_editor;
+pub mod rewrite;
+pub mod rewrite_ui;
 pub mod signoff;
 pub mod tags;
 
@@ -24,6 +27,16 @@ pub fn init(cx: &mut gpui::App) {
     merge_editor::init(cx);
     signoff::init(cx);
     tags::init(cx);
+    rewrite_ui::init(cx);
+    // After tags' entries in a commit's menu: cherry-pick, revert and rebase.
+    if let Some(earlier) = cx.try_global::<git_ui::CommitContextMenuExtension>().cloned() {
+        // The menu's own type: built and called on the main thread only.
+        #[allow(clippy::arc_with_non_send_sync)]
+        cx.set_global(git_ui::CommitContextMenuExtension(std::sync::Arc::new(move |menu, sha, repo, workspace, window, cx| {
+            let menu = (earlier.0)(menu, sha, repo.clone(), workspace.clone(), window, cx);
+            rewrite_ui::commit_menu(menu, sha, repo, workspace, window, cx)
+        })));
+    }
 }
 
 #[cfg(test)]
