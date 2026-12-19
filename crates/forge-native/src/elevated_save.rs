@@ -29,7 +29,7 @@ mod unix {
 
     use anyhow::{Context as _, Result};
     use editor::Editor;
-    use gpui::{App, AsyncWindowContext, Entity, PromptLevel, SharedString, WeakEntity, Window};
+    use gpui::{App, AsyncWindowContext, Entity, PromptLevel, WeakEntity, Window};
     use language::{Buffer, DiskState, LineEnding};
     use workspace::{ItemHandle, Workspace};
 
@@ -164,7 +164,7 @@ mod unix {
         }
 
         let window = cx.window_handle();
-        let operation: SharedString = format!("Save {} as administrator", to.display()).into();
+        let operation: gpui::SharedString = format!("Save {} as administrator", to.display()).into();
         let delegate = askpass::AskPassDelegate::new_with_cancellation(cx, move |prompt, tx, cancellation, cx| {
             let operation = operation.clone();
             window
