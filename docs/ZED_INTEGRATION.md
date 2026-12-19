@@ -49,6 +49,7 @@ Keep each patch small and generic (a hook, not Forge logic), one concern per fil
 | `0023-workspace-message-notification-observer.patch` | `MessageNotificationObserver`: a global hook told the text of every message notification as it is created; Forge logs them for View › Notifications (`forge-native/src/notification_center.rs`). |
 | `0024-workspace-save-error-handler.patch` | `SaveErrorHandler`: a global hook given the error of a failed Save (with the item and the workspace) before Zed shows it, which can take it over; Forge offers to save a file it may not write as an administrator (`forge-native/src/elevated_save.rs`). |
 | `0025-managed-resources-app-name.patch` | `managed_resources::set_app_name`: the application's name in the Node and npm permission prompt's tooltips and in the error when permission is denied, instead of "Zed". Forge and its remote server set "Forge". |
+| `0026-workspace-window-chrome-colors.patch` | `workspace::WindowChromeColorsHook`: a global hook asked for a window's title bar (active and inactive) and frame colours when it is drawn, instead of the theme's; `PlatformTitleBar` and the client-side decorations' border use them. Forge colours each window by project or by window (`forge-native/src/window_colors.rs`). |
 
 Things Forge does without patches, so they don't come back as patches:
 

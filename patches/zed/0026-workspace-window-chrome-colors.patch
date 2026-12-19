@@ -1,0 +1,77 @@
+diff --git a/crates/workspace/src/workspace.rs b/crates/workspace/src/workspace.rs
+--- a/crates/workspace/src/workspace.rs
++++ b/crates/workspace/src/workspace.rs
+@@ -12787,6 +12787,27 @@
+     Some(size(px(width as f32), px(height as f32)))
+ }
+ 
++/// Colors a window's frame instead of the theme: its title bar (active and inactive) and,
++/// with client-side decorations, its border.
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub struct WindowChromeColors {
++    pub title_bar: Hsla,
++    pub title_bar_inactive: Hsla,
++    pub border: Hsla,
++}
++
++/// A global hook asked for the colors of a window's frame when it is drawn; `None` (or no
++/// hook) keeps the theme's.
++pub struct WindowChromeColorsHook(pub Arc<dyn Fn(&Window, &App) -> Option<WindowChromeColors>>);
++
++impl Global for WindowChromeColorsHook {}
++
++/// The colors [`WindowChromeColorsHook`] gives this window, if any.
++pub fn window_chrome_colors(window: &Window, cx: &App) -> Option<WindowChromeColors> {
++    let hook = cx.try_global::<WindowChromeColorsHook>()?;
++    (hook.0)(window, cx)
++}
++
+ /// Add client-side decorations (rounded corners, shadows, resize handling) when
+ /// appropriate.
+ pub fn client_side_decorations(
+@@ -12815,6 +12836,8 @@
+ ) -> Stateful<Div> {
+     let decorations = window.window_decorations();
+     let is_resizable = window.is_resizable();
++    let border_color =
++        window_chrome_colors(window, cx).map_or(cx.theme().colors().border, |colors| colors.border);
+     let tiling = match decorations {
+         Decorations::Server => Tiling::default(),
+         Decorations::Client { tiling } => tiling,
+@@ -12888,7 +12911,7 @@
+                 .map(|div| match decorations {
+                     Decorations::Server => div,
+                     Decorations::Client { .. } => with_corner_radii(div, corner_radii)
+-                        .border_color(cx.theme().colors().border)
++                        .border_color(border_color)
+                         .when(!tiling.top, |div| {
+                             div.border_t(theme::CLIENT_SIDE_DECORATION_BORDER)
+                         })
+diff --git a/crates/platform_title_bar/src/platform_title_bar.rs b/crates/platform_title_bar/src/platform_title_bar.rs
+--- a/crates/platform_title_bar/src/platform_title_bar.rs
++++ b/crates/platform_title_bar/src/platform_title_bar.rs
+@@ -111,14 +111,21 @@
+     }
+ 
+     pub fn title_bar_color(&self, window: &mut Window, cx: &mut Context<Self>) -> Hsla {
++        let (active, inactive) = match workspace::window_chrome_colors(window, cx) {
++            Some(colors) => (colors.title_bar, colors.title_bar_inactive),
++            None => (
++                cx.theme().colors().title_bar_background,
++                cx.theme().colors().title_bar_inactive_background,
++            ),
++        };
+         if cfg!(any(target_os = "linux", target_os = "freebsd")) {
+             if window.is_window_active() && !self.should_move {
+-                cx.theme().colors().title_bar_background
++                active
+             } else {
+-                cx.theme().colors().title_bar_inactive_background
++                inactive
+             }
+         } else {
+-            cx.theme().colors().title_bar_background
++            active
+         }
+     }
+ 

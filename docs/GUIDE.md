@@ -126,6 +126,7 @@ Panels sit on the left, right and bottom of the window. Click a panel's button t
 - **Hide panels you don't use:** right-click a button › *Hide from the Sidebar*, or use View › *Show or Hide Panels…* to pick them from a list. For example, hide the Solution Explorer when you work with Go. Pick a panel again to bring it back.
 - **Extension panels** live in *slots*. Drag a tab onto another slot to group them, within its slot to reorder, or to a window edge to give it a slot of its own. A new extension panel starts on the side its extension asks for.
 - **Debugging layout:** while a debug session runs, the panels are laid out the way you left them the last time you debugged, and when it ends they go back to how they were before. Whatever you open, close or resize while debugging is what the next session gets. Turn it off on the Layout page of the Settings tab.
+- **Window colours:** with several windows open, give each one's title bar and frame a colour of its own to tell them apart at a glance. Set *Window colours* on the Layout page of the Settings tab: *Per project* takes the colour from the folders the window has open, so a project always gets the same one (the welcome page keeps the theme's); *Per window* gives each new window the colour no open window has, or the least used one. The title bar is a tint of the theme's, so it stays readable with light and dark themes. The frame is coloured where Forge draws it (Linux, unless `FORGE_WINDOW_DECORATIONS=server`); on macOS and Windows only the title bar changes. *Off*, the default, leaves the windows as the theme has them.
 - **Focus mode:** View › *Focus Mode* (⌘K F) closes the docks, hides the panel buttons and centres the editor. Run it again to get everything back. Starting a debug session leaves focus mode.
 - **Notifications:** the ones that show in the corner of the window are also kept in a list until Forge quits. The bell in the status bar counts those that arrived since you last looked; click it, or use View › *Notifications…*, to see them, newest first. Picking one copies its text.
 - **Start over:** View › *Reset Layout* shows every hidden panel again, puts the buttons back in their first order, separates the panels shown together and forgets the debugging layout. It doesn't move panels back to their first side.
@@ -154,7 +155,7 @@ The settings are stored in files in `~/Library/Application Support/Forge/config`
 | `agents.json` | The agents threads can talk to, and MCP servers |
 | `dotnet.json` | Solution Explorer and NuGet options |
 | `git.json` | Commit options: signing off |
-| `layout.json` | Layout options: the debugging layout |
+| `layout.json` | Layout options: the debugging layout, window colours |
 | `history.json` | Local history: whether versions are kept, and how many |
 | `extensions.json` | Extension settings |
 | `AGENTS.md` | Your instructions for agents, in every project (see [Agents](#agents)) |

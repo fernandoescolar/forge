@@ -85,14 +85,17 @@ fn register_settings(cx: &mut App) {
         id: "layout".into(),
         title: "Layout".into(),
         file: SettingsFile::Config(SETTINGS_FILE.into()),
-        schema: serde_json::json!({ "properties": { DEBUG_LAYOUT_SETTING: {
-            "type": "boolean",
-            "title": "Debugging layout",
-            "description": "Lay the panels out for debugging while a debug session runs, the way you left them last time, \
+        schema: serde_json::json!({ "properties": {
+            DEBUG_LAYOUT_SETTING: {
+                "type": "boolean",
+                "title": "Debugging layout",
+                "description": "Lay the panels out for debugging while a debug session runs, the way you left them last time, \
 and put them back as they were when it ends."
-        } } }),
+            },
+            (crate::window_colors::SETTING): crate::window_colors::setting_schema(),
+        } }),
         keys: None,
-        defaults: serde_json::json!({ DEBUG_LAYOUT_SETTING: true }),
+        defaults: serde_json::json!({ DEBUG_LAYOUT_SETTING: true, (crate::window_colors::SETTING): "off" }),
         order: 15,
         actions: vec![],
         project_keys: None,

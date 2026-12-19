@@ -37,6 +37,7 @@ mod theme;
 mod titlebar;
 mod user_keymap;
 mod welcome;
+mod window_colors;
 mod windows;
 
 use ::theme::ActiveTheme as _;
@@ -266,6 +267,7 @@ fn main() {
         debug_console::init(cx);
         docks::init(cx);
         docks::init_modes(cx);
+        window_colors::init(cx);
         notification_center::init(cx);
         local_history::init(cx);
         settings_view::init(cx);
