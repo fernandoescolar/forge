@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result, anyhow};
 use editor::Editor;
 use git::Oid;
-use git_ui::CommitContextMenuExtension;
 use git_ui_core::askpass_modal::AskPassModal;
 use gpui::{
     App, AppContext as _, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -35,13 +34,7 @@ pub fn init(cx: &mut App) {
         });
     })
     .detach();
-    // "Create Tag…" on any commit, in the commit menus of the History and Git panels.
-    cx.set_global(CommitContextMenuExtension(std::sync::Arc::new(|menu, sha, repo, workspace, _, _| {
-        menu.separator().entry("Create Tag…", None, move |window, cx| {
-            let Some(repo) = repo.as_ref().and_then(|r| r.upgrade()) else { return };
-            workspace.update(cx, |ws, cx| open(ws, repo, Some(sha), window, cx)).ok();
-        })
-    })));
+    // A commit's own menu (History and Git panels) has Zed's "Create Tag…".
 }
 
 /// Opens the dialog to tag `sha` (HEAD when `None`) in `repo`.

@@ -28,15 +28,17 @@ pub fn init(cx: &mut gpui::App) {
     signoff::init(cx);
     tags::init(cx);
     rewrite_ui::init(cx);
-    // After tags' entries in a commit's menu: cherry-pick, revert and rebase.
-    if let Some(earlier) = cx.try_global::<git_ui::CommitContextMenuExtension>().cloned() {
-        // The menu's own type: built and called on the main thread only.
-        #[allow(clippy::arc_with_non_send_sync)]
-        cx.set_global(git_ui::CommitContextMenuExtension(std::sync::Arc::new(move |menu, sha, repo, workspace, window, cx| {
-            let menu = (earlier.0)(menu, sha, repo.clone(), workspace.clone(), window, cx);
-            rewrite_ui::commit_menu(menu, sha, repo, workspace, window, cx)
-        })));
-    }
+    // Cherry-pick, revert and rebase in a commit's menu, after any entries set before.
+    let earlier = cx.try_global::<git_ui::CommitContextMenuExtension>().cloned();
+    // The menu's own type: built and called on the main thread only.
+    #[allow(clippy::arc_with_non_send_sync)]
+    cx.set_global(git_ui::CommitContextMenuExtension(std::sync::Arc::new(move |menu, sha, repo, workspace, window, cx| {
+        let menu = match &earlier {
+            Some(earlier) => (earlier.0)(menu, sha, repo.clone(), workspace.clone(), window, cx),
+            None => menu,
+        };
+        rewrite_ui::commit_menu(menu, sha, repo, workspace, window, cx)
+    })));
 }
 
 #[cfg(test)]
