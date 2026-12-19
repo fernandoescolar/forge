@@ -4010,6 +4010,7 @@ dependencies = [
  "project",
  "serde_json",
  "settings",
+ "terminal",
  "theme",
  "theme_settings",
  "ui",
@@ -4082,6 +4083,7 @@ dependencies = [
  "util",
  "uuid",
  "workspace",
+ "zed_actions",
 ]
 
 [[package]]

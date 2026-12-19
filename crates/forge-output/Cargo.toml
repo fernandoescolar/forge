@@ -20,6 +20,7 @@ lsp = { path = "../../vendor/zed/crates/lsp" }
 project = { path = "../../vendor/zed/crates/project" }
 serde_json.workspace = true
 settings = { path = "../../vendor/zed/crates/settings" }
+terminal = { path = "../../vendor/zed/crates/terminal" }
 theme = { path = "../../vendor/zed/crates/theme" }
 ui = { path = "../../vendor/zed/crates/ui" }
 workspace = { path = "../../vendor/zed/crates/workspace" }

@@ -10,7 +10,7 @@ description = "Run targets and run/debug/stop controls for Forge"
 default = ["ui"]
 # The run / debug / stop controls, Aspire and the agents' tools. The remote server runs
 # target discovery (`host.rs`) without them.
-ui = ["dep:forge-ui", "dep:editor", "dep:menu", "dep:theme", "dep:ui", "dep:async-net", "dep:async-tungstenite", "dep:dap", "dep:db", "dep:project", "dep:terminal", "dep:terminal_view", "dep:util", "dep:uuid", "dep:workspace", "forge-languages/ui", "forge-tests/ui"]
+ui = ["dep:forge-ui", "dep:editor", "dep:menu", "dep:theme", "dep:ui", "dep:async-net", "dep:async-tungstenite", "dep:dap", "dep:db", "dep:project", "dep:settings", "dep:terminal", "dep:terminal_view", "dep:util", "dep:uuid", "dep:workspace", "dep:zed_actions", "forge-languages/ui", "forge-tests/ui"]
 
 [dependencies]
 forge-ui = { path = "../forge-ui", optional = true }
@@ -31,6 +31,7 @@ log = "0.4"
 gpui = { workspace = true }
 project = { path = "../../vendor/zed/crates/project", optional = true }
 serde.workspace = true
+settings = { path = "../../vendor/zed/crates/settings", optional = true }
 smol = "2"
 serde_json.workspace = true
 serde_json_lenient = { version = "0.2", features = ["preserve_order"] }
@@ -41,6 +42,7 @@ toml = "0.8"
 util = { path = "../../vendor/zed/crates/util", optional = true }
 uuid = { workspace = true, optional = true }
 workspace = { path = "../../vendor/zed/crates/workspace", optional = true }
+zed_actions = { path = "../../vendor/zed/crates/zed_actions", optional = true }
 
 [dev-dependencies]
 editor = { path = "../../vendor/zed/crates/editor", features = ["test-support"] }

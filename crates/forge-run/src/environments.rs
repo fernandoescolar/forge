@@ -10,6 +10,10 @@
 //!   },
 //!   "targets": {
 //!     "Api · https": { "env": { "LOG_LEVEL": "Debug" }, "args": ["--seed"] }
+//!   },
+//!   "groups": {
+//!     "Full stack": ["Api · https", "dev"],
+//!     "Backend": { "environment": "dev", "targets": ["Api · https", { "target": "Worker", "delay": 2, "debug": true }] }
 //!   }
 //! }
 //! ```
@@ -18,9 +22,14 @@
 //! own entry (by its name in that menu) applies on top, in any environment, and may have
 //! per-environment parts under `"environments"`. Values may use `${env:NAME}` (Forge's
 //! environment) and `${secret:NAME}` (a secret kept in the system keychain, never in a file).
+//!
+//! A group names targets that run together, started in the order listed. The run menu
+//! lists it like a target. A group, and each of its targets, may name the environment it
+//! runs in instead of the one chosen in the menu.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow};
 use serde::Deserialize;
@@ -45,7 +54,11 @@ pub const TEMPLATE: &str = r#"{
   },
   // Per target, by its name in the run menu, in every environment (and per environment
   // under "environments"): variables, .env files and program arguments.
-  "targets": {}
+  "targets": {},
+  // Targets that run together, started in this order: pick a group in the run menu like
+  // any target. "Full stack": ["Api", "dev"], or with more to say about each one:
+  // { "environment": "dev", "targets": ["Api", { "target": "Worker", "delay": 2, "debug": true }] }
+  "groups": {}
 }
 "#;
 
@@ -94,6 +107,88 @@ pub struct RunFile {
     /// In file order (`preserve_order`), the order the run menu lists them in.
     pub environments: serde_json_lenient::Map<String, serde_json_lenient::Value>,
     pub targets: BTreeMap<String, TargetLayer>,
+    /// In file order, the order the run menu lists them in.
+    pub groups: serde_json_lenient::Map<String, serde_json_lenient::Value>,
+}
+
+/// A target of a group, as written: its name, or more about it.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(untagged)]
+enum MemberSpec {
+    Name(String),
+    Detailed {
+        target: String,
+        #[serde(default)]
+        environment: Option<String>,
+        #[serde(default)]
+        delay: Option<f64>,
+        #[serde(default)]
+        debug: bool,
+    },
+}
+
+/// A group, as written: its targets, or them and the environment they run in.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(untagged)]
+enum GroupSpec {
+    List(Vec<MemberSpec>),
+    Detailed {
+        targets: Vec<MemberSpec>,
+        #[serde(default)]
+        environment: Option<String>,
+    },
+}
+
+/// One target of a [`Group`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct Member {
+    /// The target's name in the run menu.
+    pub target: String,
+    /// The environment it runs in, instead of the group's.
+    pub environment: Option<String>,
+    /// How long to wait before starting it, after the one before it started.
+    pub delay: Duration,
+    /// Debug starts it in the debugger (the group's first target, when none says so).
+    pub debug: bool,
+}
+
+/// Targets that run together, started in order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Group {
+    pub name: String,
+    /// The environment its targets run in, instead of the one chosen in the run menu.
+    pub environment: Option<String>,
+    pub members: Vec<Member>,
+}
+
+impl Group {
+    pub const ID_PREFIX: &'static str = "group:";
+
+    /// What selects it in the run menu; no target's id (a path) starts like this.
+    pub fn id(&self) -> String {
+        format!("{}{}", Self::ID_PREFIX, self.name)
+    }
+
+    fn parse(name: &str, value: &serde_json_lenient::Value) -> Result<Self> {
+        let spec = serde_json_lenient::from_value::<GroupSpec>(value.clone())
+            .map_err(|_| anyhow!("group “{name}” must be a list of target names, or {{ \"targets\": […], \"environment\": … }}"))?;
+        let (specs, environment) = match spec {
+            GroupSpec::List(targets) => (targets, None),
+            GroupSpec::Detailed { targets, environment } => (targets, environment),
+        };
+        let members = specs
+            .into_iter()
+            .map(|spec| match spec {
+                MemberSpec::Name(target) => Member { target, environment: None, delay: Duration::ZERO, debug: false },
+                MemberSpec::Detailed { target, environment, delay, debug } => {
+                    // Seconds; nonsense (negative, NaN, hours) is no delay or a short one.
+                    let delay = delay.filter(|d| d.is_finite() && *d > 0.0).map(|d| Duration::from_secs_f64(d.min(600.0))).unwrap_or_default();
+                    Member { target, environment, delay, debug }
+                }
+            })
+            .collect();
+        Ok(Self { name: name.to_string(), environment, members })
+    }
 }
 
 /// The project's run settings: the shared file, then the user's.
@@ -114,7 +209,11 @@ impl RunConfig {
             if text.trim().is_empty() {
                 continue;
             }
-            files.push(serde_json_lenient::from_str::<RunFile>(&text).with_context(|| format!("{name} doesn't parse"))?);
+            let file = serde_json_lenient::from_str::<RunFile>(&text).with_context(|| format!("{name} doesn't parse"))?;
+            for (group, value) in &file.groups {
+                Group::parse(group, value).with_context(|| format!("in {name}"))?;
+            }
+            files.push(file);
         }
         Ok(Self { root: root.to_path_buf(), files })
     }
@@ -139,6 +238,22 @@ impl RunConfig {
     /// The environment used until one is chosen: the files' `default`.
     pub fn default_environment(&self) -> Option<String> {
         self.files.iter().rev().find_map(|f| f.default.clone()).filter(|d| self.environments().contains(d))
+    }
+
+    /// The groups, in file order (the shared file's first); the user's file replaces a
+    /// group of the same name.
+    pub fn groups(&self) -> Vec<Group> {
+        let mut groups: Vec<Group> = Vec::new();
+        for file in &self.files {
+            for (name, value) in &file.groups {
+                let Ok(group) = Group::parse(name, value) else { continue };
+                match groups.iter_mut().find(|g| g.name == *name) {
+                    Some(existing) => *existing = group,
+                    None => groups.push(group),
+                }
+            }
+        }
+        groups
     }
 
     fn environment_layers(&self, name: &str) -> Result<Vec<Layer>> {
@@ -442,6 +557,36 @@ mod tests {
         let other = config.prepare(None, &target(Kind::Go, "other")).unwrap();
         assert_eq!(other, Prepared::default(), "nothing without an environment or an entry");
         assert!(config.prepare(Some("gone"), &api).is_err());
+    }
+
+    #[test]
+    fn reads_groups() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join(".forge")).unwrap();
+        std::fs::write(
+            root.path().join(FILE),
+            r#"{
+              "groups": {
+                "Full stack": ["api", "web"],
+                "Backend": { "environment": "dev", "targets": ["api", { "target": "worker", "environment": "staging", "delay": 1.5, "debug": true }] }
+              }
+            }"#,
+        )
+        .unwrap();
+        std::fs::write(root.path().join(USER_FILE), r#"{ "groups": { "Full stack": ["api"], "Mine": [{ "target": "web", "delay": -3 }] } }"#).unwrap();
+        let config = RunConfig::load(root.path()).unwrap();
+        let groups = config.groups();
+        assert_eq!(groups.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), ["Full stack", "Backend", "Mine"], "in file order");
+        assert_eq!(groups[0].members.iter().map(|m| m.target.as_str()).collect::<Vec<_>>(), ["api"], "the user's replaces the shared one");
+        assert_eq!(groups[0].id(), "group:Full stack");
+        assert_eq!(groups[1].environment.as_deref(), Some("dev"));
+        let worker = &groups[1].members[1];
+        assert_eq!((worker.target.as_str(), worker.environment.as_deref(), worker.delay, worker.debug), ("worker", Some("staging"), Duration::from_millis(1500), true));
+        assert_eq!(groups[2].members[0].delay, Duration::ZERO, "a negative delay is none");
+
+        std::fs::write(root.path().join(USER_FILE), r#"{ "groups": { "Bad": "api" } }"#).unwrap();
+        let error = format!("{:#}", RunConfig::load(root.path()).unwrap_err());
+        assert!(error.contains("Bad") && error.contains("run.user.json"), "{error}");
     }
 
     #[test]

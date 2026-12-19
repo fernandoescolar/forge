@@ -583,6 +583,8 @@ pub(crate) fn add_panels_to_new_workspaces(cx: &mut App) {
                 workspace.add_panel(open_editors.clone(), window, cx);
                 let todo_panel = cx.new(|cx| todo_panel::TodoPanel::new(workspace, window, cx));
                 workspace.add_panel(todo_panel.clone(), window, cx);
+                let running_panel = cx.new(|cx| forge_run::RunningPanel::new(workspace, window, cx));
+                workspace.add_panel(running_panel.clone(), window, cx);
                 let mut entries = vec![
                     docks::DockEntry { handle: Arc::new(project_panel), title: Rc::new(|_| "Project".into()) },
                     docks::DockEntry { handle: Arc::new(open_editors), title: Rc::new(|_| "Open Editors".into()) },
@@ -592,6 +594,7 @@ pub(crate) fn add_panels_to_new_workspaces(cx: &mut App) {
                     docks::DockEntry { handle: Arc::new(debug_console), title: Rc::new(|_| "Debug Console".into()) },
                     docks::DockEntry { handle: Arc::new(threads_panel), title: Rc::new(|_| "Threads".into()) },
                     docks::DockEntry { handle: Arc::new(test_panel), title: Rc::new(|_| "Tests".into()) },
+                    docks::DockEntry { handle: Arc::new(running_panel), title: Rc::new(|_| "Running".into()) },
                     docks::DockEntry { handle: Arc::new(output_panel), title: Rc::new(|_| "Output".into()) },
                     docks::DockEntry { handle: Arc::new(todo_panel), title: Rc::new(|_| "TODO".into()) },
                     docks::DockEntry { handle: Arc::new(git_panel), title: Rc::new(|_| "Git".into()) },

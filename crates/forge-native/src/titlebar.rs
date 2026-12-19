@@ -284,21 +284,39 @@ impl ForgeTitleBar {
         move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx)
     }
 
-    /// [target ▾] ▶ 🐞 ■
+    /// [target ▾] ▶ 🐞 [2 running] ■
     fn run_controls(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let controller = self.controller(cx)?;
-        let (target, targets, state, dashboard, environments, environment, environments_error) = {
-            let c = controller.read(cx);
-            (c.selected().cloned(), c.targets().to_vec(), c.state(cx), c.dashboard_url().is_some(), c.environments(), c.environment(), c.environments_error().is_some())
-        };
+        let c = controller.read(cx);
+        let targets = c.targets().to_vec();
         if targets.is_empty() {
             return None;
         }
+        let (target, group) = (c.selected().cloned(), c.selected_group().cloned());
+        let groups: Vec<(String, String, bool)> = c.groups().iter().map(|g| (g.id(), g.name.clone(), c.group_problem(g).is_some())).collect();
+        let group_problem = group.as_ref().and_then(|g| c.group_problem(g));
+        let (state, can_start, dashboard) = (c.state(cx), c.can_start(cx), c.dashboard_url().is_some());
+        let (environments, environment, environments_error) = (c.environments(), c.environment(), c.environments_error().is_some());
+        // What Stop can name: each run, by its target.
+        let running: Vec<(forge_run::RunId, String)> = c.executions().iter().map(|run| (run.id, run.target.name.clone())).collect();
+        let selected_runs = c.selected_executions();
+        let selected_running = !selected_runs.is_empty();
+        let selected_debugging = selected_runs.iter().any(|run| run.mode == forge_run::Mode::Debug);
         let busy = state != State::Idle;
-        let target_label: SharedString = target.as_ref().map(|t| t.name.clone()).unwrap_or_default().into();
-        let kind_label = target.as_ref().map(|t| t.kind.label()).unwrap_or_default();
-        let selected_id = target.as_ref().map(|t| t.id());
+
+        let target_label: SharedString = match (&group, &target) {
+            (Some(group), _) => group.name.clone(),
+            (None, Some(target)) => target.name.clone(),
+            (None, None) => String::new(),
+        }
+        .into();
+        let kind_label = if group.is_some() { "Group" } else { target.as_ref().map(|t| t.kind.label()).unwrap_or_default() };
+        let selected_id = group.as_ref().map(|g| g.id()).or_else(|| target.as_ref().map(|t| t.id()));
         let menu_controller = controller.downgrade();
+        let picker_tooltip: SharedString = match &group_problem {
+            Some(problem) => problem.clone().into(),
+            None => "What Run and Debug start, and in which environment".into(),
+        };
         let picker = PopoverMenu::new("run-target-menu")
             .trigger(
                 ButtonLike::new("run-target")
@@ -309,13 +327,13 @@ impl ForgeTitleBar {
                             .child(Label::new(kind_label).size(LabelSize::XSmall).color(Color::Muted))
                             .child(Label::new(target_label).size(LabelSize::Small))
                             .when_some(environment.clone(), |row, env| row.child(Label::new(format!("· {env}")).size(LabelSize::XSmall).color(Color::Accent)))
-                            .when(environments_error, |row| row.child(Icon::new(IconName::Warning).size(IconSize::XSmall).color(Color::Warning)))
+                            .when(environments_error || group_problem.is_some(), |row| row.child(Icon::new(IconName::Warning).size(IconSize::XSmall).color(Color::Warning)))
                             .child(Icon::new(IconName::ChevronDown).size(IconSize::XSmall).color(Color::Muted)),
                     )
-                    .tooltip(Tooltip::text("What Run and Debug start, and in which environment")),
+                    .tooltip(Tooltip::text(picker_tooltip)),
             )
             .menu(move |window, cx| {
-                let (targets, selected_id, controller) = (targets.clone(), selected_id.clone(), menu_controller.clone());
+                let (targets, groups, selected_id, controller) = (targets.clone(), groups.clone(), selected_id.clone(), menu_controller.clone());
                 let (environments, environment) = (environments.clone(), environment.clone());
                 Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
                     let mut last_kind = None;
@@ -330,6 +348,18 @@ impl ForgeTitleBar {
                         menu = menu.toggleable_entry(target.name.clone(), checked, ui::IconPosition::Start, None, move |_, cx| {
                             controller.update(cx, |c, cx| c.select(id.clone(), cx)).ok();
                         });
+                    }
+                    if !groups.is_empty() {
+                        // Targets that run together (`"groups"` in .forge/run.json).
+                        menu = menu.separator().header("Groups");
+                        for (id, name, broken) in groups {
+                            let checked = Some(&id) == selected_id.as_ref();
+                            let controller = controller.clone();
+                            let label = if broken { format!("{name} (needs fixing)") } else { name };
+                            menu = menu.toggleable_entry(label, checked, ui::IconPosition::Start, None, move |_, cx| {
+                                controller.update(cx, |c, cx| c.select(id.clone(), cx)).ok();
+                            });
+                        }
                     }
                     menu = menu.separator().header("Environment");
                     if !environments.is_empty() {
@@ -350,7 +380,40 @@ impl ForgeTitleBar {
                 }))
             });
 
-        let run_icon = if state == State::Running || state == State::Testing { IconName::ArrowCircle } else { IconName::PlayFilled };
+        // Run and Debug start what is selected, whatever else runs; they are off only
+        // while the selection itself runs.
+        let run_icon = if selected_running || state == State::Testing { IconName::ArrowCircle } else { IconName::PlayFilled };
+        let run_tooltip = if group.is_some() { "Run the group" } else { "Run" };
+        let debug_tooltip = if group.is_some() { "Debug the group (its targets marked \"debug\", or the first one)" } else { "Debug" };
+        let stop_color = if busy { Color::Error } else { Color::Muted };
+        let stop = if running.len() > 1 {
+            // Several things run: Stop asks which.
+            let controller = controller.downgrade();
+            PopoverMenu::new("run-stop-menu")
+                .trigger_with_tooltip(IconButton::new("stop", IconName::Stop).icon_size(IconSize::Small).icon_color(stop_color), Tooltip::text("Stop…"))
+                .menu(move |window, cx| {
+                    let (running, controller) = (running.clone(), controller.clone());
+                    Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
+                        for (id, name) in running {
+                            let controller = controller.clone();
+                            menu = menu.entry(format!("Stop {name}"), None, move |_, cx| {
+                                controller.update(cx, |c, cx| c.stop_execution(id, cx)).ok();
+                            });
+                        }
+                        menu.separator().action("Stop All", Box::new(forge_run::StopAll))
+                    }))
+                })
+                .into_any_element()
+        } else {
+            IconButton::new("stop", IconName::Stop)
+                .icon_size(IconSize::Small)
+                .icon_color(stop_color)
+                .disabled(!busy)
+                .tooltip(Tooltip::for_action_title("Stop", &forge_run::Stop))
+                .on_click(Self::dispatch(Box::new(forge_run::Stop)))
+                .into_any_element()
+        };
+        let count = c.executions().len();
         Some(
             h_flex()
                 .gap_0p5()
@@ -359,8 +422,8 @@ impl ForgeTitleBar {
                     IconButton::new("run", run_icon)
                         .icon_size(IconSize::Small)
                         .icon_color(Color::Success)
-                        .disabled(busy)
-                        .tooltip(Tooltip::for_action_title("Run", &forge_run::Run))
+                        .disabled(!can_start)
+                        .tooltip(Tooltip::for_action_title(run_tooltip, &forge_run::Run))
                         .on_click(Self::dispatch(Box::new(forge_run::Run))),
                 )
                 .when(target.as_ref().is_some_and(|t| t.watch_task().is_some()), |el| {
@@ -368,7 +431,7 @@ impl ForgeTitleBar {
                         IconButton::new("watch", IconName::Flame)
                             .icon_size(IconSize::Small)
                             .icon_color(Color::Warning)
-                            .disabled(busy)
+                            .disabled(!can_start)
                             .tooltip(Tooltip::for_action_title("Run with Hot Reload (dotnet watch)", &forge_run::Watch))
                             .on_click(Self::dispatch(Box::new(forge_run::Watch))),
                     )
@@ -376,9 +439,9 @@ impl ForgeTitleBar {
                 .child(
                     IconButton::new("debug", IconName::Debug)
                         .icon_size(IconSize::Small)
-                        .icon_color(if state == State::Debugging { Color::Accent } else { Color::Default })
-                        .disabled(busy)
-                        .tooltip(Tooltip::for_action_title("Debug", &forge_run::Debug))
+                        .icon_color(if selected_debugging { Color::Accent } else { Color::Default })
+                        .disabled(!can_start)
+                        .tooltip(Tooltip::for_action_title(debug_tooltip, &forge_run::Debug))
                         .on_click(Self::dispatch(Box::new(forge_run::Debug))),
                 )
                 .when(dashboard, |el| {
@@ -389,14 +452,16 @@ impl ForgeTitleBar {
                             .on_click(Self::dispatch(Box::new(forge_run::OpenDashboard))),
                     )
                 })
-                .child(
-                    IconButton::new("stop", IconName::Stop)
-                        .icon_size(IconSize::Small)
-                        .icon_color(if busy { Color::Error } else { Color::Muted })
-                        .disabled(!busy)
-                        .tooltip(Tooltip::for_action_title("Stop", &forge_run::Stop))
-                        .on_click(Self::dispatch(Box::new(forge_run::Stop))),
-                )
+                .when(count > 0, |el| {
+                    el.child(
+                        ButtonLike::new("run-count")
+                            .style(ButtonStyle::Subtle)
+                            .child(Label::new(format!("{count} running")).size(LabelSize::XSmall).color(Color::Success))
+                            .tooltip(Tooltip::for_action_title("What is running", &forge_run::panel::ToggleFocus))
+                            .on_click(Self::dispatch(Box::new(forge_run::panel::ToggleFocus))),
+                    )
+                })
+                .child(stop)
                 .into_any_element(),
         )
     }

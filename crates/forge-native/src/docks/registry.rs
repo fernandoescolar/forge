@@ -25,6 +25,7 @@ pub const BUILT_IN_PANELS: &[(&str, &str)] = &[
     ("Debug Console", "Debug Console"),
     ("Threads", "Threads"),
     ("Tests", "Tests"),
+    ("Running", "Running"),
     ("Output", "Output"),
     ("TODO", "TODO"),
     ("Git", "Git Changes"),

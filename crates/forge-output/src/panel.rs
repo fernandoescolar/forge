@@ -105,12 +105,11 @@ impl Tail {
     }
 }
 
-/// What Run's terminal has shown, for the Run source.
-#[derive(Default)]
+/// What one run's terminal has shown, for the Run source.
 struct RunCapture {
-    terminal: Option<gpui::EntityId>,
+    terminal: gpui::WeakEntity<terminal::Terminal>,
     tail: Tail,
-    name: Option<SharedString>,
+    name: SharedString,
     reader: Reader,
 }
 
@@ -131,7 +130,12 @@ pub struct OutputPanel {
     app_reader: Reader,
     app_seen: u64,
     run_lines: Vec<Line>,
-    run: RunCapture,
+    /// The terminals of what runs (several targets can run at once), read in turn.
+    runs: Vec<RunCapture>,
+    /// The run whose lines came last: when another one writes, a line says which.
+    run_writer: Option<gpui::EntityId>,
+    /// The run (or how many) the Run source shows, for its label.
+    run_name: Option<SharedString>,
     servers: BTreeMap<LanguageServerId, (SharedString, Vec<Line>, Reader)>,
     /// Lines of the source on show that haven't reached the editor yet: they go in
     /// batches (a chatty language server sends hundreds a second).
@@ -223,7 +227,9 @@ impl OutputPanel {
             app_reader: Reader::default(),
             app_seen: 0,
             run_lines: Vec::new(),
-            run: RunCapture::default(),
+            runs: Vec::new(),
+            run_writer: None,
+            run_name: None,
             servers: BTreeMap::new(),
             unshown: Vec::new(),
             editor_lines: 0,
@@ -234,27 +240,51 @@ impl OutputPanel {
         panel
     }
 
-    /// Reads what Run's terminal printed since last time.
+    /// Reads what the terminals of what runs printed since last time. Lines of several
+    /// runs come in turns, each turn under a line that names its run.
     fn read_run(&mut self, cx: &mut Context<Self>) {
         let Some(workspace) = self.workspace.upgrade() else { return };
         let Some(controller) = forge_run::RunController::for_workspace(&workspace, cx) else { return };
-        let Some(terminal) = controller.read(cx).terminal() else { return };
-        if self.run.terminal != Some(terminal.entity_id()) {
-            let name: SharedString = controller.read(cx).selected().map(|t| t.name.clone()).unwrap_or_else(|| "Run".into()).into();
-            self.run.terminal = Some(terminal.entity_id());
-            self.run.tail = Tail::default();
-            self.run.reader = Reader::default();
-            self.run.name = Some(name.clone());
+        let current = controller.read(cx).terminals();
+        for (name, terminal) in &current {
+            if self.runs.iter().any(|run| run.terminal.entity_id() == terminal.entity_id()) {
+                continue;
+            }
+            self.runs.push(RunCapture { terminal: terminal.downgrade(), tail: Tail::default(), name: name.clone(), reader: Reader::default() });
+            self.run_writer = Some(terminal.entity_id());
             let started = Line { level: None, text: format!("──── {name} · started {} ────", chrono::Local::now().format("%H:%M:%S")) };
             self.push_run(vec![started]);
         }
-        let content = terminal.read(cx).get_content();
-        let new = self.run.tail.take(&content);
-        if new.is_empty() {
+        let mut read = Vec::new();
+        let mut ended = Vec::new();
+        for run in &mut self.runs {
+            let id = run.terminal.entity_id();
+            let new = run.terminal.upgrade().map(|terminal| run.tail.take(&terminal.read(cx).get_content())).unwrap_or_default();
+            // A run that ended is read once more (its last lines), then forgotten.
+            if new.is_empty() && !current.iter().any(|(_, terminal)| terminal.entity_id() == id) {
+                ended.push(id);
+            }
+            if !new.is_empty() {
+                let lines: Vec<Line> = new.into_iter().map(|l| run.reader.read(l)).collect();
+                read.push((id, run.name.clone(), lines));
+            }
+        }
+        self.runs.retain(|run| !ended.contains(&run.terminal.entity_id()));
+        self.run_name = match self.runs.as_slice() {
+            [] => self.run_name.take(),
+            [run] => Some(run.name.clone()),
+            runs => Some(format!("{} targets", runs.len()).into()),
+        };
+        if read.is_empty() {
             return;
         }
-        let lines: Vec<Line> = new.into_iter().map(|l| self.run.reader.read(l)).collect();
-        self.push_run(lines);
+        for (id, name, mut lines) in read {
+            if self.run_writer != Some(id) {
+                self.run_writer = Some(id);
+                lines.insert(0, Line { level: None, text: format!("──── {name} ────") });
+            }
+            self.push_run(lines);
+        }
         cx.notify();
     }
 
@@ -443,9 +473,15 @@ impl OutputPanel {
         let mut roots: Vec<PathBuf> = self.project.read(cx).visible_worktrees(cx).map(|t| t.read(cx).abs_path().to_path_buf()).collect();
         if let Some(workspace) = self.workspace.upgrade()
             && let Some(controller) = forge_run::RunController::for_workspace(&workspace, cx)
-            && let Some(target) = controller.read(cx).selected()
         {
-            roots.insert(0, target.dir.clone());
+            // What runs first, then what is selected.
+            let controller = controller.read(cx);
+            let dirs = controller.executions().iter().map(|run| &run.target).chain(controller.selected()).map(|target| target.dir.clone());
+            for dir in dirs.collect::<Vec<_>>().into_iter().rev() {
+                if !roots.contains(&dir) {
+                    roots.insert(0, dir);
+                }
+            }
         }
         roots.into_iter().map(|root| root.join(path)).find(|p| p.exists())
     }
@@ -453,7 +489,7 @@ impl OutputPanel {
     fn source_label(&self, source: Source, cx: &App) -> SharedString {
         match source {
             Source::Forge => "Forge".into(),
-            Source::Run => self.run.name.clone().map(|n| format!("Run · {n}").into()).unwrap_or_else(|| "Run".into()),
+            Source::Run => self.run_name.clone().map(|n| format!("Run · {n}").into()).unwrap_or_else(|| "Run".into()),
             Source::Server(id) => self.servers.get(&id).map(|(name, _, _)| name.clone()).unwrap_or_else(|| self.server_name(id, cx)),
         }
     }

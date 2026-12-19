@@ -939,6 +939,8 @@ fn run_menu(state: &MenuState) -> Menu {
         MenuItem::action("Debug", forge_run::Debug),
         MenuItem::action("Run with Hot Reload", forge_run::Watch),
         MenuItem::action("Stop", forge_run::Stop),
+        MenuItem::action("Stop All", forge_run::StopAll),
+        MenuItem::action("Show What Is Running", forge_run::panel::ToggleFocus),
         MenuItem::action("Select What to Run…", SelectRunTarget),
         MenuItem::action("Select Run Environment…", forge_run::environment_ui::SelectRunEnvironment),
         MenuItem::action("Edit Run Environments…", forge_run::environment_ui::EditRunEnvironments),
@@ -1152,10 +1154,16 @@ fn select_run_target(workspace: &mut Workspace, window: &mut Window, cx: &mut Co
     if targets.is_empty() {
         return;
     }
-    let choices = targets.iter().map(|t| forge_ui::pick::Choice::new(t.name.clone()).detail(t.kind.label())).collect();
+    // The targets, then the groups of them (`"groups"` in .forge/run.json).
+    let mut ids: Vec<String> = targets.iter().map(|t| t.id()).collect();
+    let mut choices: Vec<_> = targets.iter().map(|t| forge_ui::pick::Choice::new(t.name.clone()).detail(t.kind.label())).collect();
+    for group in controller.read(cx).groups() {
+        ids.push(group.id());
+        choices.push(forge_ui::pick::Choice::new(group.name.clone()).detail("Group"));
+    }
     forge_ui::pick::pick(workspace, "What Run and Debug start", choices, window, cx, move |index, _, cx| {
-        if let Some(target) = targets.get(index) {
-            controller.update(cx, |c, cx| c.select(target.id(), cx));
+        if let Some(id) = ids.get(index) {
+            controller.update(cx, |c, cx| c.select(id.clone(), cx));
         }
     });
 }
