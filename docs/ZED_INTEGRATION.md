@@ -48,6 +48,7 @@ Keep each patch small and generic (a hook, not Forge logic), one concern per fil
 | `0022-workspace-status-bar-remove-items.patch` | `StatusBar::remove_items_of_type`: Forge takes Zed's `PanelButtons` out of the status bar and draws its own panel button strips (`forge-native/src/docks/registry.rs`). |
 | `0023-workspace-message-notification-observer.patch` | `MessageNotificationObserver`: a global hook told the text of every message notification as it is created; Forge logs them for View › Notifications (`forge-native/src/notification_center.rs`). |
 | `0024-workspace-save-error-handler.patch` | `SaveErrorHandler`: a global hook given the error of a failed Save (with the item and the workspace) before Zed shows it, which can take it over; Forge offers to save a file it may not write as an administrator (`forge-native/src/elevated_save.rs`). |
+| `0025-managed-resources-app-name.patch` | `managed_resources::set_app_name`: the application's name in the Node and npm permission prompt's tooltips and in the error when permission is denied, instead of "Zed". Forge and its remote server set "Forge". |
 
 Things Forge does without patches, so they don't come back as patches:
 

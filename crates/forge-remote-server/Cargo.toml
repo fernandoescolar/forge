@@ -18,7 +18,7 @@ required-features = ["server"]
 default = ["server"]
 # The server itself. Forge's app only needs the names and folders in the library, so it
 # depends on this crate without it.
-server = ["dep:remote_server", "dep:forge-languages", "dep:askpass", "dep:crashes", "dep:clap", "dep:util", "dep:forge-host", "dep:forge-tests", "dep:forge-run", "dep:dotnet-model"]
+server = ["dep:remote_server", "dep:forge-languages", "dep:askpass", "dep:crashes", "dep:clap", "dep:util", "dep:forge-host", "dep:forge-tests", "dep:forge-run", "dep:dotnet-model", "dep:managed_resources"]
 # Zed's development builds compile the remote server with this feature (see
 # `remote::transport::build_remote_server_from_source`): it embeds the default settings and
 # keymaps in debug builds too.
@@ -37,6 +37,7 @@ dotnet-model = { path = "../dotnet-model", optional = true }
 forge-run = { path = "../forge-run", default-features = false, optional = true }
 forge-tests = { path = "../forge-tests", default-features = false, optional = true }
 remote_server = { path = "../../vendor/zed/crates/remote_server", default-features = false, optional = true }
+managed_resources = { path = "../../vendor/zed/crates/managed_resources", optional = true }
 util = { path = "../../vendor/zed/crates/util", optional = true }
 
 [dev-dependencies]

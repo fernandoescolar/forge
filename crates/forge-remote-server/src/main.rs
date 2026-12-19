@@ -45,6 +45,8 @@ fn main() -> anyhow::Result<()> {
     // Before anything reads a path: they all derive from the data folder.
     paths::set_custom_data_dir(&forge_remote_server::data_dir().to_string_lossy());
     forge_remote_server::use_forge_names();
+    // Its errors about Node and npm permissions name Forge.
+    managed_resources::set_app_name("Forge");
 
     // `forge-host <method>`: one call from Forge, started through the server's `exec`.
     let mut args = std::env::args().skip(1);

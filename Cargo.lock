@@ -4038,6 +4038,7 @@ dependencies = [
  "forge-languages",
  "forge-run",
  "forge-tests",
+ "managed_resources",
  "paths",
  "remote_server",
  "serde_json",

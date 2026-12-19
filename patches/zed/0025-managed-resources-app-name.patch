@@ -1,0 +1,46 @@
+diff --git a/crates/managed_resources/src/managed_resources.rs b/crates/managed_resources/src/managed_resources.rs
+index d3561c6..7fc2149 100644
+--- a/crates/managed_resources/src/managed_resources.rs
++++ b/crates/managed_resources/src/managed_resources.rs
+@@ -36,6 +36,19 @@ use std::{
+ 
+ pub struct ShellEnvironmentLoaded(pub Shared<Task<()>>);
+ 
++static APP_NAME: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
++
++/// Sets the application's name in what the permission prompts and errors say ("Zed" when
++/// unset). Only the first call counts.
++pub fn set_app_name(name: &'static str) {
++    APP_NAME.set(name).ok();
++}
++
++/// The application's name for the permission prompts and errors.
++pub fn app_name() -> &'static str {
++    APP_NAME.get().copied().unwrap_or("Zed")
++}
++
+ impl gpui::Global for ShellEnvironmentLoaded {}
+ 
+ impl Default for ShellEnvironmentLoaded {
+@@ -299,7 +312,7 @@ impl ResourcePermissions {
+ 
+ #[derive(Clone, Debug, thiserror::Error)]
+ pub enum ResourceAccessError {
+-    #[error("permission for Zed to manage this binary was denied")]
++    #[error("permission for {} to manage this binary was denied", app_name())]
+     Denied,
+     #[error("permission denied: {}", .0.description())]
+     CommandDenied(ResourceCommand),
+diff --git a/crates/workspace/src/notifications.rs b/crates/workspace/src/notifications.rs
+index 61ccf62..4fc9baa 100644
+--- a/crates/workspace/src/notifications.rs
++++ b/crates/workspace/src/notifications.rs
+@@ -388,7 +388,7 @@ impl Render for ResourceApprovalNotification {
+                                         NpmCommandKind::Version => "bundled npm version checks (npm --version)",
+                                         NpmCommandKind::Run => "other npm subcommands",
+                                     };
+-                                    format!("{label} all {operations} through Zed, from any requester. Not limited to these packages or arguments, or to a specific Node/npm executable.")
++                                    format!("{label} all {operations} through {}, from any requester. Not limited to these packages or arguments, or to a specific Node/npm executable.", managed_resources::app_name())
+                                 }
+                             };
+                             button.tooltip(Tooltip::text(tooltip))

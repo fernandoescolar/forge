@@ -116,6 +116,8 @@ fn main() {
     diagnostics::install_panic_hook();
     // Forge's own server on remote hosts, apart from Zed's.
     forge_remote_server::use_forge_names();
+    // The prompts and errors about Node and npm permissions name Forge.
+    managed_resources::set_app_name("Forge");
 
     let paths = startup_paths(std::env::args().skip(1));
     let (open_tx, mut open_rx) = futures::channel::mpsc::unbounded::<Vec<PathBuf>>();
