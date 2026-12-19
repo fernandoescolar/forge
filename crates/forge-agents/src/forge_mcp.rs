@@ -416,7 +416,7 @@ pub fn guide_given_at_start(kind: &crate::agent_setup::AgentKind, prepared: bool
     match kind {
         AgentKind::Claude | AgentKind::Codex => true,
         AgentKind::Copilot | AgentKind::OpenCode => prepared,
-        AgentKind::Gemini | AgentKind::Antigravity | AgentKind::Other => false,
+        AgentKind::Gemini | AgentKind::Antigravity | AgentKind::Hermes | AgentKind::Other => false,
     }
 }
 
@@ -1142,7 +1142,7 @@ mod tests {
         let opencode = first_message_instructions(root.path(), &AgentKind::OpenCode, true).unwrap();
         assert!(opencode.contains("keeps them from agents") && !opencode.contains("`run_command`"), "{opencode}");
         // Without their files (a remote project), and for the others: the whole guide.
-        for (kind, prepared) in [(AgentKind::Copilot, false), (AgentKind::OpenCode, false), (AgentKind::Gemini, true), (AgentKind::Antigravity, true), (AgentKind::Other, true)] {
+        for (kind, prepared) in [(AgentKind::Copilot, false), (AgentKind::OpenCode, false), (AgentKind::Gemini, true), (AgentKind::Antigravity, true), (AgentKind::Hermes, true), (AgentKind::Other, true)] {
             assert_eq!(first_message_instructions(root.path(), &kind, prepared), Some(instructions(root.path())), "{kind:?}");
         }
         assert!(INSTRUCTIONS.starts_with("You are working inside Forge") && INSTRUCTIONS.ends_with("tell them with `notify`."));

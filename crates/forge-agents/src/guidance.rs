@@ -72,6 +72,12 @@ fn agent_files(kind: &AgentKind, root: &Path, home: Option<&Path>) -> Vec<(PathB
         AgentKind::Gemini | AgentKind::Antigravity => vec![(Some(root.join("GEMINI.md")), Source::Agent), (at_home(".gemini/GEMINI.md"), Source::Agent)],
         AgentKind::Codex => vec![(at_home(".codex/AGENTS.md"), Source::Agent)],
         AgentKind::Copilot => vec![(Some(root.join(".github/copilot-instructions.md")), Source::Agent)],
+        // Hermes reads one project file, the first of these there is (`AGENTS.md` is
+        // listed as the project's already), and its `SOUL.md` from its home.
+        AgentKind::Hermes => {
+            let project = [".hermes.md", "HERMES.md", "AGENTS.override.md", "AGENTS.md", "CLAUDE.md", ".cursorrules"].into_iter().map(|name| root.join(name)).find(|path| path.is_file());
+            vec![(project.filter(|path| !path.ends_with("AGENTS.md")), Source::Agent), (at_home(".hermes/SOUL.md"), Source::Agent)]
+        }
         _ => vec![],
     };
     candidates.into_iter().filter_map(|(path, source)| Some((path?, source))).filter(|(path, _)| path.is_file()).collect()
@@ -148,5 +154,12 @@ mod tests {
         // Another agent reads other files.
         let gemini = gather(&root, &user, &files, &AgentKind::Gemini, Some(&home));
         assert_eq!(gemini.instructions.iter().filter(|i| i.source == Source::Agent).map(|i| i.label.as_str()).collect::<Vec<_>>(), ["GEMINI.md"]);
+        // Hermes reads the first project file it finds: `AGENTS.md` over `CLAUDE.md`, and
+        // that one is listed as the project's already.
+        let agent_labels = |kind: &AgentKind| gather(&root, &user, &files, kind, Some(&home)).instructions.iter().filter(|i| i.source == Source::Agent).map(|i| i.label.clone()).collect::<Vec<_>>();
+        assert!(agent_labels(&AgentKind::Hermes).is_empty());
+        write(root.join(".hermes.md"), "Hermes's.");
+        write(home.join(".hermes/SOUL.md"), "Be kind.");
+        assert_eq!(agent_labels(&AgentKind::Hermes), [".hermes.md", "~/.hermes/SOUL.md"]);
     }
 }

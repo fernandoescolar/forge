@@ -16,6 +16,7 @@
     { "id": "codex", "command": "npx", "args": ["-y", "@agentclientprotocol/codex-acp@2.2.2"] },
     { "id": "copilot", "command": "npx", "args": ["-y", "@github/copilot@1.0.103", "--acp", "--stdio"] },
     { "id": "antigravity", "command": "npx", "args": ["-y", "@forge-ide/agy-acp@0.1.1"] },
-    { "id": "opencode", "command": "opencode", "args": ["acp"] }
+    { "id": "opencode", "command": "opencode", "args": ["acp"] },
+    { "id": "hermes", "command": "hermes", "args": ["acp"] }
   ]
 }

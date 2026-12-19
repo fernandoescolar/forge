@@ -23,6 +23,9 @@
 //!   a test run is rewritten into `run_tests`. The plugin also takes the `forge` MCP
 //!   server out of OpenCode's Code Mode, so Forge's tools are function tools the model
 //!   sees directly, and the config names Forge's instructions as an instructions file.
+//! - Hermes Agent (`hermes acp`): nothing yet. Its dangerous commands already come to Forge
+//!   as ACP permission requests, and the instructions Forge sends with the first message
+//!   name Forge's tools.
 //!
 //! The files they read are written to Forge's data folder, every time an agent starts.
 
@@ -41,6 +44,7 @@ pub enum AgentKind {
     Gemini,
     Antigravity,
     OpenCode,
+    Hermes,
     Other,
 }
 
@@ -60,6 +64,9 @@ pub fn kind(spec: &AgentSpec) -> AgentKind {
         AgentKind::Antigravity
     } else if has("opencode-ai") || program == "opencode" {
         AgentKind::OpenCode
+    } else if program == "hermes" || program == "hermes-acp" || has("acp_adapter") {
+        // Nous Research's Hermes Agent: `hermes acp`, `hermes-acp` or `python -m acp_adapter`.
+        AgentKind::Hermes
     } else {
         AgentKind::Other
     }
@@ -110,7 +117,7 @@ pub fn prepare(spec: &mut AgentSpec, exe: &Path, dir: &Path, url: Option<&str>) 
                 spec.env.push((OPENCODE_URL_VAR.into(), url.into()));
             }
         }
-        AgentKind::Claude | AgentKind::Antigravity | AgentKind::Other => {}
+        AgentKind::Claude | AgentKind::Antigravity | AgentKind::Hermes | AgentKind::Other => {}
     }
 }
 
@@ -405,6 +412,9 @@ mod tests {
         assert_eq!(kind(&spec("opencode", &["acp"])), AgentKind::OpenCode);
         assert_eq!(kind(&spec("/home/me/.opencode/bin/opencode", &["acp"])), AgentKind::OpenCode);
         assert_eq!(kind(&spec("npx", &["-y", "opencode-ai", "acp"])), AgentKind::OpenCode);
+        assert_eq!(kind(&spec("hermes", &["acp"])), AgentKind::Hermes);
+        assert_eq!(kind(&spec("/home/me/.local/bin/hermes-acp", &[])), AgentKind::Hermes);
+        assert_eq!(kind(&spec("python", &["-m", "acp_adapter"])), AgentKind::Hermes);
         assert_eq!(kind(&spec("python3", &["mock-acp-agent.py"])), AgentKind::Other);
     }
 

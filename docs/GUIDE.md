@@ -299,7 +299,7 @@ When the tool is missing, the panel says so and *Install* runs the command that 
 
 ## Agents
 
-Agents work in **threads**. A thread is one conversation with an agent that speaks the [Agent Client Protocol](https://agentclientprotocol.com), such as Claude Code, Codex, Gemini, GitHub Copilot, Google Antigravity or OpenCode. You list agents in `agents.json`; Settings › Agents › *Manage Agents* adds any of those with one click. Agents that run with `npx` (Claude Code, Codex, Copilot, Antigravity) are installed on first use, with their install scripts allowed, which npm 12 would otherwise skip. Their versions are pinned to the ones each Forge release was tested with; remove the `@<version>` in `agents.json` to follow the latest. OpenCode runs the `opencode` command from [its installer](https://opencode.ai): the `opencode-ai` npm package lags behind it. A new thread starts its agent as soon as it opens, so the agent is connected to Forge's tools by the time you send the first message (a message sent before that waits). There are three ways to start one:
+Agents work in **threads**. A thread is one conversation with an agent that speaks the [Agent Client Protocol](https://agentclientprotocol.com), such as Claude Code, Codex, Gemini, GitHub Copilot, Google Antigravity, OpenCode or Hermes Agent. You list agents in `agents.json`; Settings › Agents › *Manage Agents* adds any of those with one click. Agents that run with `npx` (Claude Code, Codex, Copilot, Antigravity) are installed on first use, with their install scripts allowed, which npm 12 would otherwise skip. Their versions are pinned to the ones each Forge release was tested with; remove the `@<version>` in `agents.json` to follow the latest. OpenCode runs the `opencode` command from [its installer](https://opencode.ai): the `opencode-ai` npm package lags behind it. Hermes runs the `hermes` command, also from [its installer](https://hermes-agent.nousresearch.com/docs). A new thread starts its agent as soon as it opens, so the agent is connected to Forge's tools by the time you send the first message (a message sent before that waits). There are three ways to start one:
 
 - **The thread tab** (⌘⇧A, or the spark in the title bar; ⌘⌥N starts a new one). The conversation fills the editor area. You see your messages, the agent's answers, its tool calls with their terminals, plans and permission requests. Under the input are the session's settings (mode, model and others the agent offers) and its usage. **Changes** lists every file the agent modified, with lines added and removed. Click a file, or *Review*, to see the changes as a diff in a tab, then keep or undo each file or all of them. Select text in messages, answers and thoughts with the mouse and copy it with ⌘C or the right-click menu (which also copies it as Markdown, or the whole message); each code block has a copy button. ⌘F finds in the conversation: messages, answers and thoughts (not tool calls), opening a folded thought to show a match.
 - **In the code** (⌃↩ in any file). A question card opens right below the selection. It keeps the latest answer, the changes to review and a reply box.
@@ -360,6 +360,7 @@ These calls appear in the thread with their names ("Run tests", "Find references
 | Antigravity | the first message | a hook (a plugin the adapter installs while a session runs), with the tool to use |
 | Gemini CLI | the first message | a policy (it doesn't pass the reason on) |
 | OpenCode | an instructions file (through its config), and the first message | a hook (a plugin of Forge's), with the tool to use; test runs go to *Run tests* |
+| Hermes Agent | the first message | not refused yet; the commands Hermes deems dangerous still ask you |
 
 OpenCode gets Forge's plugin and instructions through `OPENCODE_CONFIG_CONTENT`, on top of your own config (`~/.config/opencode`), and the `forge` server's tools as plain tools rather than behind its Code Mode `execute`. Codex runs with a folder of Forge's (in Forge's data folder) linked to yours (`~/.codex`, or `CODEX_HOME`): the same sign-in, config, `AGENTS.md` and rules, plus Forge's. Codex outside Forge is unchanged; its session history inside Forge is kept apart. Claude Code's thinking is asked for as summaries, so threads show what it thinks rather than only "Working". A local model run with its thinking off (through OpenCode and llama.cpp, say) sometimes lets a stray `<think>` or `</think>` tag through; threads leave those out.
 
@@ -392,6 +393,20 @@ Create the migration with `make migration NAME=<what it does>`, then …
 ```
 
 Skills and prompts in Forge's config folder (`skills/` and `prompts/` next to your `AGENTS.md`) are for every project; a project's own replace them by name.
+
+**The agents Forge knows.** These are the ones *Manage Agents* offers. Forge recognizes each one from its command, names it, lists the files it reads in the context panel, and prepares it to use Forge's tools (see *Shell commands Forge has a tool for*). Any other ACP agent works too (see *Adding an agent* below), without those extras.
+
+| Agent | In `agents.json` | Install and sign in | Files it reads by itself |
+| --- | --- | --- | --- |
+| Claude Code | `npx -y @agentclientprotocol/claude-agent-acp@…` | installed on first use; `claude`, then `/login` | `CLAUDE.md`, `.claude/CLAUDE.md`, `CLAUDE.local.md`, `~/.claude/CLAUDE.md`, its memory |
+| Codex | `npx -y @agentclientprotocol/codex-acp@…` | installed on first use; `codex login` | `AGENTS.md`, `~/.codex/AGENTS.md` |
+| Gemini | `gemini --acp` | [Gemini CLI](https://github.com/google-gemini/gemini-cli); `gemini` | `GEMINI.md`, `~/.gemini/GEMINI.md` |
+| GitHub Copilot | `npx -y @github/copilot@… --acp --stdio` | installed on first use; `copilot login` | `.github/copilot-instructions.md` |
+| Google Antigravity | `npx -y @forge-ide/agy-acp@…` | install `agy`; Forge's adapter is installed on first use | `GEMINI.md`, `~/.gemini/GEMINI.md` |
+| OpenCode | `opencode acp` | [its installer](https://opencode.ai); `opencode auth login` | `AGENTS.md` |
+| Hermes Agent | `hermes acp` | [its installer](https://hermes-agent.nousresearch.com/docs), with its `acp` extra; `hermes model` | the first of `.hermes.md`, `HERMES.md`, `AGENTS.override.md`, `AGENTS.md`, `CLAUDE.md`, `.cursorrules`; `~/.hermes/SOUL.md` |
+
+Every agent also gets your `AGENTS.md` and the project's with its first message (see *Your instructions*), and Forge's MCP server and yours.
 
 **Adding an agent.** Any agent that speaks ACP over stdio goes in `agents.json` (or Settings › Agents › *Add*): an `id`, the `command` and its `args`, and optionally `env` and `cwd`. Antigravity speaks it through Forge's adapter: install `agy`, then add
 

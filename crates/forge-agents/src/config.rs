@@ -388,7 +388,7 @@ mod tests {
     fn default_agents_parse() {
         let config = super::parse(super::DEFAULT_AGENTS).unwrap();
         let ids: Vec<&str> = config.agents.iter().map(|a| a.id.as_str()).collect();
-        assert_eq!(ids, ["claude", "gemini", "codex", "copilot", "antigravity", "opencode"]);
+        assert_eq!(ids, ["claude", "gemini", "codex", "copilot", "antigravity", "opencode", "hermes"]);
         // The shipped file needs no migration (it would warn on every launch).
         assert!(!super::RENAMED_PACKAGES.iter().any(|(old, _)| super::DEFAULT_AGENTS.contains(old)));
         assert!(config.review_writes);

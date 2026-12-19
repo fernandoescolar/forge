@@ -2175,6 +2175,7 @@ fn agent_display_name(spec: &AgentSpec, init: &Value) -> Option<String> {
         AgentKind::Gemini => Some("Gemini"),
         AgentKind::Antigravity => Some("Antigravity"),
         AgentKind::OpenCode => Some("OpenCode"),
+        AgentKind::Hermes => Some("Hermes"),
         AgentKind::Other => None,
     };
     let info = |key: &str| init.pointer(&format!("/agentInfo/{key}")).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);

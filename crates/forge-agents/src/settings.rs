@@ -247,6 +247,8 @@ pub fn presets() -> Vec<AgentSpec> {
         // The standalone `opencode` binary (its installer), not `npx opencode-ai`: npm's
         // `latest` tag lags the installer, and a 1.x opencode refuses a 2.x database.
         AgentSpec { id: "opencode".into(), command: "opencode".into(), args: vec!["acp".into()], env: vec![], cwd: None },
+        // Nous Research's Hermes Agent, from its installer (with its `acp` extra).
+        AgentSpec { id: "hermes".into(), command: "hermes".into(), args: vec!["acp".into()], env: vec![], cwd: None },
     ]
 }
 
@@ -263,5 +265,6 @@ mod tests {
         }
         assert!(presets.iter().any(|a| a.id == "antigravity" && a.args.contains(&"@forge-ide/agy-acp@0.1.1".to_string())));
         assert!(presets.iter().any(|a| a.id == "opencode" && a.command == "opencode" && a.args == ["acp"]));
+        assert!(presets.iter().any(|a| a.id == "hermes" && a.command == "hermes" && a.args == ["acp"]));
     }
 }

@@ -121,6 +121,8 @@ impl Thread {
             "Run `npx @github/copilot login` in a terminal (or `copilot login`), then press + for a new session.".into()
         } else if launches("opencode") {
             "Run `npx opencode-ai auth login` in a terminal (or `opencode auth login`) and pick a provider, then press + for a new session.".into()
+        } else if launches("hermes") || launches("acp_adapter") {
+            "Run `hermes model` in a terminal (or `hermes acp --setup`) and pick a provider, then press + for a new session.".into()
         } else {
             "Sign in with the agent's own CLI, then press + for a new session.".into()
         }
