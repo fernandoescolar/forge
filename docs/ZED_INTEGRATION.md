@@ -4,7 +4,7 @@ Forge uses the [Zed](https://zed.dev) editor's crates as libraries: GPUI, the wo
 
 ## Pinning
 
-`vendor/zed` is a git submodule (shallow) pinned to a Zed release tag. The pinned commit is whatever the superproject records: `git submodule status` shows it. Forge's crates depend on Zed crates by path (`../../vendor/zed/crates/<name>`).
+`vendor/zed` is a git submodule (shallow) pinned to a Zed release tag. The pinned commit is whatever the superproject records: `git submodule status` shows it. Forge's crates depend on Zed crates by path (`../../vendor/zed/crates/<name>`), except the ones Zed keeps in its own `zed-industries/gpui` repository (`gpui`, `gpui_platform`, `http_client`): those are git dependencies in Forge's `[workspace.dependencies]`, at the rev `vendor/zed/Cargo.toml` names.
 
 ```bash
 git submodule update --init --depth 1   # fetch the pinned Zed after cloning Forge
@@ -59,7 +59,7 @@ Without the patches applied, the build fails on the missing APIs (e.g. `editor::
 ## Upgrading Zed
 
 1. Run `scripts/vendor-zed.sh <new tag>` (it fetches and checks out the tag inside the submodule, then re-applies `patches/zed`). If a patch no longer applies, the script says how to rebase it.
-2. Refresh the integration workspace from `vendor/zed/Cargo.toml`: the `[patch.*]` sections and the `[profile.dev*]` sections. Start from Zed's `Cargo.lock` (`cp vendor/zed/Cargo.lock .`) and let cargo add Forge's own dependencies.
+2. Refresh the integration workspace from `vendor/zed/Cargo.toml`: the `[patch.*]` sections, the `[profile.dev*]` sections and the `zed-industries/gpui` rev of `gpui`, `gpui_platform` and `http_client`. Start from Zed's `Cargo.lock` (`cp vendor/zed/Cargo.lock .`) and let cargo add Forge's own dependencies.
 3. Run `cargo build -p forge-native` and fix API drift. It concentrates in:
    - `crates/forge-native/src/main.rs`: the bootstrap, a slim copy of `vendor/zed/crates/zed/src/main.rs`;
    - `crates/forge-agents/src/{threads,thread,terminals,project_fs}.rs`: items, `ui` components, terminal and project APIs;

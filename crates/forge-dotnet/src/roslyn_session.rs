@@ -518,7 +518,7 @@ mod tests {
                     session: session_client,
                     fs: server_fs.clone(),
                     http_client: Arc::new(http_client::BlockedHttpClient),
-                    node_runtime: node_runtime::NodeRuntime::unavailable(),
+                    managed_resources: cx.new(|_| managed_resources::ManagedResourceStore::default()),
                     languages: host_languages.clone(),
                     extension_host_proxy: Arc::new(extension::ExtensionHostProxy::new()),
                     startup_time: Instant::now(),
@@ -537,7 +537,7 @@ mod tests {
         let user_store = cx.new(|cx| client::UserStore::new(client.clone(), cx));
         let languages = Arc::new(language::LanguageRegistry::test(cx.executor()));
         let local_fs = fs::FakeFs::new(cx.executor());
-        let project = cx.update(|cx| Project::remote(connection, client, node_runtime::NodeRuntime::unavailable(), user_store, languages.clone(), local_fs, false, cx));
+        let project = cx.update(|cx| Project::remote(connection, client, cx.new(|_| managed_resources::ManagedResourceStore::default()), user_store, languages.clone(), local_fs, false, cx));
 
         let csharp = || language::LanguageConfig {
             name: "C#".into(),
@@ -677,7 +677,7 @@ mod tests {
                     session: session_client,
                     fs: server_fs,
                     http_client: Arc::new(http_client::BlockedHttpClient),
-                    node_runtime: node_runtime::NodeRuntime::unavailable(),
+                    managed_resources: cx.new(|_| managed_resources::ManagedResourceStore::default()),
                     languages: host_languages.clone(),
                     extension_host_proxy: Arc::new(extension::ExtensionHostProxy::new()),
                     startup_time: Instant::now(),
@@ -697,7 +697,7 @@ mod tests {
         let user_store = cx.new(|cx| client::UserStore::new(client.clone(), cx));
         let languages = Arc::new(language::LanguageRegistry::test(cx.executor()));
         cx.update(|cx| forge_languages::register_languages(languages.clone(), cx));
-        let project = cx.update(|cx| Project::remote(connection, client, node_runtime::NodeRuntime::unavailable(), user_store, languages, fs::FakeFs::new(cx.background_executor().clone()), false, cx));
+        let project = cx.update(|cx| Project::remote(connection, client, cx.new(|_| managed_resources::ManagedResourceStore::default()), user_store, languages, fs::FakeFs::new(cx.background_executor().clone()), false, cx));
 
         let worktree_id = project.update(cx, |project, cx| project.find_or_create_worktree(&root, true, cx)).await.unwrap().0.read_with(cx, |worktree, _| worktree.id());
         let settle = |cx: &mut gpui::TestAppContext| {

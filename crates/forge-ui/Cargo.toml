@@ -11,7 +11,7 @@ forge-process = { path = "../forge-process" }
 fuzzy = { path = "../../vendor/zed/crates/fuzzy" }
 picker = { path = "../../vendor/zed/crates/picker" }
 db = { path = "../../vendor/zed/crates/db" }
-gpui = { path = "../../vendor/zed/crates/gpui" }
+gpui = { workspace = true }
 anyhow = "1"
 futures = "0.3"
 log = "0.4"

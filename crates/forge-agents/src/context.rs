@@ -90,7 +90,7 @@ fn terminal_prompt(workspace: &Workspace, window: &Window, cx: &App) -> Option<S
         .and_then(|panel| panel.read(cx).panes().into_iter().find_map(|pane| pane.read(cx).active_item()?.downcast::<TerminalView>()));
     let view = panel_terminal.or_else(|| visible_terminal(workspace, cx))?;
     let terminal = view.read(cx).terminal().read(cx);
-    let (what, text) = match terminal.last_content.selection_text.clone().filter(|s| !s.trim().is_empty()) {
+    let (what, text) = match terminal.selection_text().map(str::to_owned).filter(|s| !s.trim().is_empty()) {
         Some(selection) => ("this part of my terminal's output", selection),
         None => ("the end of my terminal's output", terminal.last_n_non_empty_lines(ASK_LINES).join("\n")),
     };

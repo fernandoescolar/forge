@@ -169,7 +169,8 @@ impl LspInstaller for OmniSharpLspAdapter {
         version: GitHubLspBinaryVersion,
         container_dir: PathBuf,
         delegate: &Arc<dyn LspAdapterDelegate>,
-    ) -> impl Send + Future<Output = Result<LanguageServerBinary>> + use<> {
+        _: AsyncApp,
+    ) -> impl Future<Output = Result<LanguageServerBinary>> + use<> {
         let delegate = delegate.clone();
         async move {
             let GitHubLspBinaryVersion {
@@ -223,6 +224,7 @@ impl LspInstaller for OmniSharpLspAdapter {
         &self,
         container_dir: PathBuf,
         delegate: &dyn LspAdapterDelegate,
+        _: AsyncApp,
     ) -> Option<LanguageServerBinary> {
         let mut entries = smol::fs::read_dir(&container_dir).await.ok()?;
         let mut latest = None;

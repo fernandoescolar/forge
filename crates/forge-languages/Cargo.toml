@@ -21,8 +21,8 @@ collections = { path = "../../vendor/zed/crates/collections" }
 dap = { path = "../../vendor/zed/crates/dap" }
 editor = { path = "../../vendor/zed/crates/editor", optional = true }
 futures.workspace = true
-gpui = { path = "../../vendor/zed/crates/gpui" }
-http_client = { path = "../../vendor/zed/crates/http_client" }
+gpui = { workspace = true }
+http_client = { workspace = true }
 github_releases = { path = "../../vendor/zed/crates/github_releases" }
 language = { path = "../../vendor/zed/crates/language" }
 language_core = { path = "../../vendor/zed/crates/language_core" }
@@ -41,7 +41,7 @@ task = { path = "../../vendor/zed/crates/task" }
 text = { path = "../../vendor/zed/crates/text" }
 streaming-iterator = "0.1"
 toml = "0.8"
-tree-sitter = { git = "https://github.com/tree-sitter/tree-sitter", rev = "cf5d3a63f9fa069fc32b9a73dc28830e427d5ee0" }
+tree-sitter = { git = "https://github.com/tree-sitter/tree-sitter", rev = "80e2aa24464f4388d5436f9f13cd02bb46f0ff9c" }
 tree-sitter-c-sharp = "0.23"
 tree-sitter-language = "0.1"
 tree-sitter-make = "1.1"
@@ -54,4 +54,4 @@ cc = "1"
 
 [dev-dependencies]
 tempfile.workspace = true
-gpui = { path = "../../vendor/zed/crates/gpui", features = ["test-support"] }
+gpui = { workspace = true, features = ["test-support"] }

@@ -32,7 +32,7 @@ git_ui = { path = "../../vendor/zed/crates/git_ui" }
 git_ui_core = { path = "../../vendor/zed/crates/git_ui_core" }
 zed_actions = { path = "../../vendor/zed/crates/zed_actions" }
 fuzzy = { path = "../../vendor/zed/crates/fuzzy" }
-gpui = { path = "../../vendor/zed/crates/gpui" }
+gpui = { workspace = true }
 gpui_tokio = { path = "../../vendor/zed/crates/gpui_tokio" }
 imara-diff = "0.1.8"
 ide-api = { path = "../ide-api" }
@@ -66,7 +66,7 @@ tempfile.workspace = true
 editor = { path = "../../vendor/zed/crates/editor", features = ["test-support"] }
 theme_settings = { path = "../../vendor/zed/crates/theme_settings" }
 fs = { path = "../../vendor/zed/crates/fs", features = ["test-support"] }
-gpui = { path = "../../vendor/zed/crates/gpui", features = ["test-support"] }
+gpui = { workspace = true, features = ["test-support"] }
 language = { path = "../../vendor/zed/crates/language", features = ["test-support"] }
 lsp = { path = "../../vendor/zed/crates/lsp", features = ["test-support"] }
 project = { path = "../../vendor/zed/crates/project", features = ["test-support"] }

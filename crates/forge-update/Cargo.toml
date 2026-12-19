@@ -11,8 +11,8 @@ forge-process = { path = "../forge-process" }
 ide-api = { path = "../ide-api" }
 anyhow.workspace = true
 futures.workspace = true
-gpui = { path = "../../vendor/zed/crates/gpui" }
-http_client = { path = "../../vendor/zed/crates/http_client" }
+gpui = { workspace = true }
+http_client = { workspace = true }
 log = "0.4"
 paths = { path = "../../vendor/zed/crates/paths" }
 release_channel = { path = "../../vendor/zed/crates/release_channel" }
@@ -29,7 +29,7 @@ workspace = { path = "../../vendor/zed/crates/workspace" }
 
 [dev-dependencies]
 editor = { path = "../../vendor/zed/crates/editor", features = ["test-support"] }
-gpui = { path = "../../vendor/zed/crates/gpui", features = ["test-support"] }
+gpui = { workspace = true, features = ["test-support"] }
 project = { path = "../../vendor/zed/crates/project", features = ["test-support"] }
 settings = { path = "../../vendor/zed/crates/settings", features = ["test-support"] }
 theme = { path = "../../vendor/zed/crates/theme" }

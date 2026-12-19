@@ -10,7 +10,7 @@ description = "The tools a project needs: checking them and installing the missi
 db = { path = "../../vendor/zed/crates/db" }
 forge-process = { path = "../forge-process" }
 forge-ui = { path = "../forge-ui" }
-gpui = { path = "../../vendor/zed/crates/gpui" }
+gpui = { workspace = true }
 log = "0.4"
 project = { path = "../../vendor/zed/crates/project" }
 serde_json.workspace = true
@@ -22,7 +22,7 @@ workspace = { path = "../../vendor/zed/crates/workspace" }
 [dev-dependencies]
 tempfile.workspace = true
 fs = { path = "../../vendor/zed/crates/fs", features = ["test-support"] }
-gpui = { path = "../../vendor/zed/crates/gpui", features = ["test-support"] }
+gpui = { workspace = true, features = ["test-support"] }
 project = { path = "../../vendor/zed/crates/project", features = ["test-support"] }
 settings = { path = "../../vendor/zed/crates/settings", features = ["test-support"] }
 workspace = { path = "../../vendor/zed/crates/workspace", features = ["test-support"] }

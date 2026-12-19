@@ -348,13 +348,14 @@ impl LspInstaller for RoslynLspAdapter {
         version: &RoslynVersion,
         container_dir: &PathBuf,
         delegate: &Arc<dyn LspAdapterDelegate>,
-    ) -> impl Send + Future<Output = Option<LanguageServerBinary>> + use<> {
+        _: AsyncApp,
+    ) -> impl Future<Output = Result<Option<LanguageServerBinary>>> + use<> {
         let package_dir = container_dir.join(format!("roslyn-{}", version.version));
         let container_dir = container_dir.clone();
         let delegate = delegate.clone();
         async move {
-            let dll = find_server_dll(&package_dir)?;
-            Self::packaged_binary(dll, &container_dir, delegate.as_ref()).await
+            let Some(dll) = find_server_dll(&package_dir) else { return Ok(None) };
+            Ok(Self::packaged_binary(dll, &container_dir, delegate.as_ref()).await)
         }
     }
 
@@ -363,7 +364,8 @@ impl LspInstaller for RoslynLspAdapter {
         version: RoslynVersion,
         container_dir: PathBuf,
         delegate: &Arc<dyn LspAdapterDelegate>,
-    ) -> impl Send + Future<Output = Result<LanguageServerBinary>> + use<> {
+        _: AsyncApp,
+    ) -> impl Future<Output = Result<LanguageServerBinary>> + use<> {
         let delegate = delegate.clone();
         async move {
             let destination = container_dir.join(format!("roslyn-{}", version.version));
@@ -378,7 +380,7 @@ impl LspInstaller for RoslynLspAdapter {
         }
     }
 
-    async fn cached_server_binary(&self, container_dir: PathBuf, delegate: &dyn LspAdapterDelegate) -> Option<LanguageServerBinary> {
+    async fn cached_server_binary(&self, container_dir: PathBuf, delegate: &dyn LspAdapterDelegate, _: AsyncApp) -> Option<LanguageServerBinary> {
         let mut entries = smol::fs::read_dir(&container_dir).await.ok()?;
         let mut latest = None;
         while let Some(entry) = smol::stream::StreamExt::next(&mut entries).await {

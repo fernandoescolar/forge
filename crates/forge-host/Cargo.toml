@@ -14,7 +14,7 @@ anyhow.workspace = true
 base64 = "0.22"
 forge-process = { path = "../forge-process" }
 futures.workspace = true
-gpui = { path = "../../vendor/zed/crates/gpui" }
+gpui = { workspace = true }
 log = "0.4"
 paths = { path = "../../vendor/zed/crates/paths" }
 project = { path = "../../vendor/zed/crates/project" }

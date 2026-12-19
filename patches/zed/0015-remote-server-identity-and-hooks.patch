@@ -1,5 +1,5 @@
 diff --git a/crates/paths/src/paths.rs b/crates/paths/src/paths.rs
-index 3e6a79b8..64f40128 100644
+index ef57c9ed..133a1dc5 100644
 --- a/crates/paths/src/paths.rs
 +++ b/crates/paths/src/paths.rs
 @@ -65,10 +65,45 @@ static CURRENT_DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
@@ -49,70 +49,6 @@ index 3e6a79b8..64f40128 100644
      *CACHED
  }
  
-diff --git a/crates/remote/src/transport.rs b/crates/remote/src/transport.rs
-index 8c2d313c..a8462ea1 100644
---- a/crates/remote/src/transport.rs
-+++ b/crates/remote/src/transport.rs
-@@ -466,7 +466,7 @@ async fn build_remote_server_from_source(
-             .args(remote_build_mode.build_command())
-             .args([
-                 "--package",
--                "remote_server",
-+                paths::remote_server_names().cargo_package,
-                 "--features",
-                 "debug-embed",
-                 "--target-dir",
-@@ -484,7 +484,7 @@ async fn build_remote_server_from_source(
-         .join("remote_server")
-         .join(&triple)
-         .join("debug")
--        .join("remote-server")
-+        .join(paths::remote_server_names().cargo_binary)
-         .with_extension(if platform.os.is_windows() { "exe" } else { "" });
- 
-     let path = if !build_remote_server.contains("nocompress") {
-diff --git a/crates/remote/src/transport/docker.rs b/crates/remote/src/transport/docker.rs
-index fb7c2218..c1be545e 100644
---- a/crates/remote/src/transport/docker.rs
-+++ b/crates/remote/src/transport/docker.rs
-@@ -225,7 +225,8 @@ impl DockerExecConnection {
-             _ => version.to_string(),
-         };
-         let binary_name = format!(
--            "zed-remote-server-{}-{}",
-+            "{}-{}-{}",
-+            paths::remote_server_names().binary_prefix,
-             release_channel.dev_name(),
-             version_str
-         );
-diff --git a/crates/remote/src/transport/ssh.rs b/crates/remote/src/transport/ssh.rs
-index 1693f5eb..1bceb7a3 100644
---- a/crates/remote/src/transport/ssh.rs
-+++ b/crates/remote/src/transport/ssh.rs
-@@ -1027,7 +1027,8 @@ impl SshRemoteConnection {
-             _ => version.to_string(),
-         };
-         let binary_name = format!(
--            "zed-remote-server-{}-{}{}",
-+            "{}-{}-{}{}",
-+            paths::remote_server_names().binary_prefix,
-             release_channel.dev_name(),
-             version_str,
-             if self.ssh_platform.os.is_windows() {
-diff --git a/crates/remote/src/transport/wsl.rs b/crates/remote/src/transport/wsl.rs
-index 84d53c87..bd4d6698 100644
---- a/crates/remote/src/transport/wsl.rs
-+++ b/crates/remote/src/transport/wsl.rs
-@@ -225,7 +225,8 @@ impl WslRemoteConnection {
-         };
- 
-         let binary_name = format!(
--            "zed-remote-server-{}-{}",
-+            "{}-{}-{}",
-+            paths::remote_server_names().binary_prefix,
-             release_channel.dev_name(),
-             version_str
-         );
 diff --git a/crates/remote_connection/src/remote_connection.rs b/crates/remote_connection/src/remote_connection.rs
 index c87ba6c5..55615099 100644
 --- a/crates/remote_connection/src/remote_connection.rs
@@ -226,10 +162,10 @@ index c87ba6c5..55615099 100644
                  release_channel,
                  version,
 diff --git a/crates/remote_server/src/headless_project.rs b/crates/remote_server/src/headless_project.rs
-index 9b8e22b8..d9ac896b 100644
+index dabc30ca..f69f4210 100644
 --- a/crates/remote_server/src/headless_project.rs
 +++ b/crates/remote_server/src/headless_project.rs
-@@ -103,6 +103,18 @@ struct SearchBufferBatch {
+@@ -123,6 +123,18 @@ struct SearchBufferBatch {
      completion: oneshot::Sender<Result<()>>,
  }
  
@@ -248,21 +184,21 @@ index 9b8e22b8..d9ac896b 100644
  impl HeadlessProject {
      pub fn init(cx: &mut App) {
          settings::init(cx);
-@@ -124,6 +136,9 @@ impl HeadlessProject {
-     ) -> Self {
+@@ -176,6 +188,9 @@ impl HeadlessProject {
          debug_adapter_extension::init(proxy.clone(), cx);
-         languages::init(languages.clone(), fs.clone(), node_runtime.clone(), cx);
+ 
+         languages::init(languages.clone(), fs.clone(), managed_resources.clone(), cx);
 +        if let Some(init) = LANGUAGES_INIT.get() {
 +            init(languages.clone(), cx);
 +        }
- 
-         let worktree_store = cx.new(|cx| {
-             let mut store = WorktreeStore::local(true, fs.clone(), WorktreeIdCounter::get(cx));
+         let outgoing = cx.subscribe(&managed_resources, |this, _, event: &StateUpdated, cx| {
+             let snapshot = event.0.clone().into_content();
+             let written = cx.global::<SettingsStore>().update_server_settings_file(
 diff --git a/crates/remote_server/src/server.rs b/crates/remote_server/src/server.rs
-index ae9b58c8..62fc5f14 100644
+index 4891c994..5491e2f2 100644
 --- a/crates/remote_server/src/server.rs
 +++ b/crates/remote_server/src/server.rs
-@@ -4,7 +4,7 @@ mod headless_project;
+@@ -5,7 +5,7 @@ mod tcp;
  #[cfg(test)]
  mod remote_editing_tests;
  
@@ -271,7 +207,7 @@ index ae9b58c8..62fc5f14 100644
  
  use anyhow::{Context as _, Result, anyhow};
  use clap::Subcommand;
-@@ -120,7 +120,7 @@ pub fn run(command: Commands) -> anyhow::Result<()> {
+@@ -137,7 +137,7 @@ pub fn run(command: Commands) -> anyhow::Result<()> {
              let release_channel = *RELEASE_CHANNEL;
              match release_channel {
                  ReleaseChannel::Stable | ReleaseChannel::Preview => {
@@ -280,7 +216,7 @@ index ae9b58c8..62fc5f14 100644
                  }
                  ReleaseChannel::Nightly | ReleaseChannel::Dev => {
                      let commit_sha =
-@@ -138,8 +138,24 @@ pub fn run(command: Commands) -> anyhow::Result<()> {
+@@ -155,8 +155,24 @@ pub fn run(command: Commands) -> anyhow::Result<()> {
      }
  }
  
@@ -306,7 +242,7 @@ index ae9b58c8..62fc5f14 100644
      ReleaseChannel::Nightly | ReleaseChannel::Dev => {
          let commit_sha = option_env!("ZED_COMMIT_SHA").unwrap_or("missing-zed-commit-sha");
          let build_identifier = option_env!("ZED_BUILD_ID");
-@@ -753,7 +769,7 @@ pub fn execute_run(
+@@ -765,7 +781,7 @@ pub fn execute_run(
          settings::init(cx);
          let app_commit_sha = option_env!("ZED_COMMIT_SHA").map(|s| AppCommitSha::new(s.to_owned()));
          let app_version = AppVersion::load(
@@ -315,7 +251,7 @@ index ae9b58c8..62fc5f14 100644
              option_env!("ZED_BUILD_ID"),
              app_commit_sha,
          );
-@@ -1430,7 +1446,11 @@ fn read_proxy_settings(cx: &mut Context<HeadlessProject>) -> Option<Url> {
+@@ -1408,7 +1424,11 @@ fn read_proxy_settings(cx: &mut Context<HeadlessProject>) -> Option<Url> {
  fn cleanup_old_binaries() -> Result<()> {
      let server_dir = paths::remote_server_dir_relative();
      let release_channel = release_channel::RELEASE_CHANNEL.dev_name();
@@ -328,7 +264,7 @@ index ae9b58c8..62fc5f14 100644
  
      for entry in std::fs::read_dir(server_dir.as_std_path())? {
          let path = entry?.path();
-@@ -1460,7 +1480,7 @@ fn cleanup_old_binaries_wsl() {
+@@ -1438,7 +1458,7 @@ fn cleanup_old_binaries_wsl() {
  fn is_new_version(version: &str) -> bool {
      semver::Version::from_str(version)
          .ok()
@@ -337,3 +273,67 @@ index ae9b58c8..62fc5f14 100644
          .is_some_and(|(version, current_version)| version >= current_version)
  }
  
+diff --git a/crates/remote/src/transport/docker.rs b/crates/remote/src/transport/docker.rs
+index 791731c6..ecf01d5c 100644
+--- a/crates/remote/src/transport/docker.rs
++++ b/crates/remote/src/transport/docker.rs
+@@ -238,7 +238,8 @@ impl DockerExecConnection {
+             _ => version.to_string(),
+         };
+         let binary_name = format!(
+-            "zed-remote-server-{}-{}",
++            "{}-{}-{}",
++            paths::remote_server_names().binary_prefix,
+             release_channel.dev_name(),
+             version_str
+         );
+diff --git a/crates/remote/src/transport.rs b/crates/remote/src/transport.rs
+index 8c2d313c..a8462ea1 100644
+--- a/crates/remote/src/transport.rs
++++ b/crates/remote/src/transport.rs
+@@ -466,7 +466,7 @@ async fn build_remote_server_from_source(
+             .args(remote_build_mode.build_command())
+             .args([
+                 "--package",
+-                "remote_server",
++                paths::remote_server_names().cargo_package,
+                 "--features",
+                 "debug-embed",
+                 "--target-dir",
+@@ -484,7 +484,7 @@ async fn build_remote_server_from_source(
+         .join("remote_server")
+         .join(&triple)
+         .join("debug")
+-        .join("remote-server")
++        .join(paths::remote_server_names().cargo_binary)
+         .with_extension(if platform.os.is_windows() { "exe" } else { "" });
+ 
+     let path = if !build_remote_server.contains("nocompress") {
+diff --git a/crates/remote/src/transport/ssh.rs b/crates/remote/src/transport/ssh.rs
+index 68222465..c165cf36 100644
+--- a/crates/remote/src/transport/ssh.rs
++++ b/crates/remote/src/transport/ssh.rs
+@@ -1027,7 +1027,8 @@ impl SshRemoteConnection {
+             _ => version.to_string(),
+         };
+         let binary_name = format!(
+-            "zed-remote-server-{}-{}{}",
++            "{}-{}-{}{}",
++            paths::remote_server_names().binary_prefix,
+             release_channel.dev_name(),
+             version_str,
+             if self.ssh_platform.os.is_windows() {
+diff --git a/crates/remote/src/transport/wsl.rs b/crates/remote/src/transport/wsl.rs
+index 84d53c87..bd4d6698 100644
+--- a/crates/remote/src/transport/wsl.rs
++++ b/crates/remote/src/transport/wsl.rs
+@@ -225,7 +225,8 @@ impl WslRemoteConnection {
+         };
+ 
+         let binary_name = format!(
+-            "zed-remote-server-{}-{}",
++            "{}-{}-{}",
++            paths::remote_server_names().binary_prefix,
+             release_channel.dev_name(),
+             version_str
+         );

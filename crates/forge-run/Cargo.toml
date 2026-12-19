@@ -28,7 +28,7 @@ forge-host = { path = "../forge-host" }
 forge-tests = { path = "../forge-tests", default-features = false }
 futures.workspace = true
 log = "0.4"
-gpui = { path = "../../vendor/zed/crates/gpui" }
+gpui = { workspace = true }
 project = { path = "../../vendor/zed/crates/project", optional = true }
 serde.workspace = true
 smol = "2"
@@ -44,7 +44,7 @@ workspace = { path = "../../vendor/zed/crates/workspace", optional = true }
 
 [dev-dependencies]
 editor = { path = "../../vendor/zed/crates/editor", features = ["test-support"] }
-gpui = { path = "../../vendor/zed/crates/gpui", features = ["test-support"] }
+gpui = { workspace = true, features = ["test-support"] }
 project = { path = "../../vendor/zed/crates/project", features = ["test-support"] }
 settings = { path = "../../vendor/zed/crates/settings", features = ["test-support"] }
 theme = { path = "../../vendor/zed/crates/theme" }

@@ -1,8 +1,8 @@
 diff --git a/crates/git_ui/src/commit_context_menu.rs b/crates/git_ui/src/commit_context_menu.rs
-index 56807910..b342d55d 100644
+index 932be678..9c6dd431 100644
 --- a/crates/git_ui/src/commit_context_menu.rs
 +++ b/crates/git_ui/src/commit_context_menu.rs
-@@ -23,6 +23,18 @@ actions!(
+@@ -26,6 +26,18 @@ actions!(
  const COMMIT_TAG_LIST_WIDTH_IN_REMS: Rems = rems(10.);
  pub(crate) const CUSTOM_GIT_COMMANDS_DOCS_SLUG: &str = "tasks#custom-git-commands";
  
@@ -21,7 +21,7 @@ index 56807910..b342d55d 100644
  pub(crate) struct CommitContextMenuData {
      pub(crate) sha: Oid,
      pub(crate) tag_names: Vec<SharedString>,
-@@ -56,7 +68,9 @@ pub(crate) fn commit_context_menu(
+@@ -60,7 +72,9 @@ pub(crate) fn commit_context_menu(
          None => format!("Commit {sha_short}"),
      };
  
@@ -30,9 +30,9 @@ index 56807910..b342d55d 100644
 +
 +    ContextMenu::build(window, cx, move |context_menu, window, cx| {
          context_menu
-             .context(focus_handle)
-             .header(header)
-@@ -153,6 +167,12 @@ pub(crate) fn commit_context_menu(
+             .when_some(key_context.clone(), |menu, key_context| {
+                 menu.parent_key_context(key_context)
+@@ -160,6 +174,12 @@ pub(crate) fn commit_context_menu(
                      );
                  })
              })
@@ -46,10 +46,10 @@ index 56807910..b342d55d 100644
                  menu = menu.separator().header("Custom Commands");
  
 diff --git a/crates/git_ui/src/git_ui.rs b/crates/git_ui/src/git_ui.rs
-index 2cbdf4ff..97bd5d4a 100644
+index 82637a5e..7bc67b8b 100644
 --- a/crates/git_ui/src/git_ui.rs
 +++ b/crates/git_ui/src/git_ui.rs
-@@ -38,6 +38,7 @@ use crate::{
+@@ -41,6 +41,7 @@ use crate::{
  pub mod branch_diff;
  pub mod branch_picker;
  mod commit_context_menu;

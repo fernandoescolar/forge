@@ -13,7 +13,7 @@ chrono = "0.4"
 editor = { path = "../../vendor/zed/crates/editor" }
 env_logger = "0.11"
 forge-ui = { path = "../forge-ui" }
-gpui = { path = "../../vendor/zed/crates/gpui" }
+gpui = { workspace = true }
 language = { path = "../../vendor/zed/crates/language" }
 log = "0.4"
 lsp = { path = "../../vendor/zed/crates/lsp" }
@@ -27,7 +27,7 @@ workspace = { path = "../../vendor/zed/crates/workspace" }
 [dev-dependencies]
 editor = { path = "../../vendor/zed/crates/editor", features = ["test-support"] }
 fs = { path = "../../vendor/zed/crates/fs", features = ["test-support"] }
-gpui = { path = "../../vendor/zed/crates/gpui", features = ["test-support"] }
+gpui = { workspace = true, features = ["test-support"] }
 project = { path = "../../vendor/zed/crates/project", features = ["test-support"] }
 settings = { path = "../../vendor/zed/crates/settings", features = ["test-support"] }
 theme_settings = { path = "../../vendor/zed/crates/theme_settings" }

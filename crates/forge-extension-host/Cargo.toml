@@ -18,10 +18,10 @@ command_palette_hooks = { path = "../../vendor/zed/crates/command_palette_hooks"
 editor = { path = "../../vendor/zed/crates/editor" }
 fs = { path = "../../vendor/zed/crates/fs" }
 futures = "0.3"
-http_client = { path = "../../vendor/zed/crates/http_client" }
+http_client = { workspace = true }
 fuzzy = { path = "../../vendor/zed/crates/fuzzy" }
 ide-api = { path = "../ide-api" }
-gpui = { path = "../../vendor/zed/crates/gpui" }
+gpui = { workspace = true }
 language = { path = "../../vendor/zed/crates/language" }
 log = "0.4"
 markdown = { path = "../../vendor/zed/crates/markdown" }
@@ -46,10 +46,10 @@ util = { path = "../../vendor/zed/crates/util" }
 workspace = { path = "../../vendor/zed/crates/workspace" }
 
 [dev-dependencies]
-http_client = { path = "../../vendor/zed/crates/http_client", features = ["test-support"] }
+http_client = { workspace = true, features = ["test-support"] }
 editor = { path = "../../vendor/zed/crates/editor", features = ["test-support"] }
 fs = { path = "../../vendor/zed/crates/fs", features = ["test-support"] }
-gpui = { path = "../../vendor/zed/crates/gpui", features = ["test-support"] }
+gpui = { workspace = true, features = ["test-support"] }
 project = { path = "../../vendor/zed/crates/project", features = ["test-support"] }
 remote_connection = { path = "../../vendor/zed/crates/remote_connection", features = ["test-support"] }
 settings = { path = "../../vendor/zed/crates/settings", features = ["test-support"] }

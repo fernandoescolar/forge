@@ -21,7 +21,7 @@ forge-languages = { path = "../forge-languages", default-features = false }
 forge-host = { path = "../forge-host" }
 serde.workspace = true
 forge-ui = { path = "../forge-ui", optional = true }
-gpui = { path = "../../vendor/zed/crates/gpui" }
+gpui = { workspace = true }
 language = { path = "../../vendor/zed/crates/language", optional = true }
 log = "0.4"
 markdown = { path = "../../vendor/zed/crates/markdown", optional = true }
@@ -43,7 +43,7 @@ workspace = { path = "../../vendor/zed/crates/workspace", optional = true }
 editor = { path = "../../vendor/zed/crates/editor", features = ["test-support"] }
 fs = { path = "../../vendor/zed/crates/fs", features = ["test-support"] }
 futures.workspace = true
-gpui = { path = "../../vendor/zed/crates/gpui", features = ["test-support"] }
+gpui = { workspace = true, features = ["test-support"] }
 project = { path = "../../vendor/zed/crates/project", features = ["test-support"] }
 serde_json.workspace = true
 settings = { path = "../../vendor/zed/crates/settings", features = ["test-support"] }

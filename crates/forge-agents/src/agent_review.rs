@@ -14,12 +14,11 @@ use std::{collections::HashMap, ops::Range, path::PathBuf, sync::Arc};
 use buffer_diff::BufferDiff;
 use editor::Editor;
 use gpui::{
-    InteractiveElement as _, AnyElement, App, AppContext as _, AsyncApp, Context, Entity, Global, IntoElement, ParentElement as _, Pixels, Styled as _, Subscription, Task,
+    AnyElement, App, AppContext as _, AsyncApp, Context, Entity, Global, IntoElement, ParentElement as _, Styled as _, Subscription, Task,
     WeakEntity, Window,
 };
 use language::{Buffer, BufferEvent};
 use multi_buffer::Anchor;
-use theme::ActiveTheme as _;
 use ui::{Button, ButtonCommon as _, ButtonSize, ButtonStyle, Clickable as _, Color, IconButton, IconName, IconSize, LabelSize, Tooltip, h_flex};
 
 use crate::thread::Thread;
@@ -309,12 +308,10 @@ impl editor::DiffHunkRenderer for AgentHunkRenderer {
         _status: &buffer_diff::DiffHunkStatus,
         hunk_range: Range<Anchor>,
         _is_created_file: bool,
-        line_height: Pixels,
         editor: &Entity<Editor>,
         _window: &mut Window,
-        cx: &mut App,
-    ) -> AnyElement {
-        let colors = cx.theme().colors();
+        _cx: &mut App,
+    ) -> Option<AnyElement> {
         let keep = {
             let (editor, range) = (editor.clone(), hunk_range.clone());
             Button::new(("agent-keep", row as u64), "Keep")
@@ -355,24 +352,7 @@ impl editor::DiffHunkRenderer for AgentHunkRenderer {
                     window.dispatch_action(Box::new(editor::actions::GoToPreviousHunk), cx);
                 })
         };
-        h_flex()
-            .h(line_height)
-            .mr_1()
-            .gap_1()
-            .px_0p5()
-            .pb_1()
-            .border_x_1()
-            .border_b_1()
-            .border_color(colors.border_variant)
-            .rounded_b_lg()
-            .bg(colors.editor_background)
-            .gap_1()
-            .block_mouse_except_scroll()
-            .shadow_md()
-            .child(prev)
-            .child(next)
-            .child(undo)
-            .child(keep)
-            .into_any_element()
+        // The editor draws the bar around them (border, background, shadow).
+        Some(h_flex().gap_1().child(prev).child(next).child(undo).child(keep).into_any_element())
     }
 }

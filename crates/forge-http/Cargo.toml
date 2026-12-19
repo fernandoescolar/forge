@@ -17,9 +17,9 @@ editor = { path = "../../vendor/zed/crates/editor" }
 forge-process = { path = "../forge-process" }
 forge-ui = { path = "../forge-ui" }
 futures.workspace = true
-gpui = { path = "../../vendor/zed/crates/gpui" }
+gpui = { workspace = true }
 gpui_tokio = { path = "../../vendor/zed/crates/gpui_tokio" }
-http_client = { path = "../../vendor/zed/crates/http_client" }
+http_client = { workspace = true }
 http_client_tls = { path = "../../vendor/zed/crates/http_client_tls" }
 language = { path = "../../vendor/zed/crates/language" }
 log = "0.4"
@@ -42,8 +42,8 @@ tokio = { workspace = true }
 futures.workspace = true
 editor = { path = "../../vendor/zed/crates/editor", features = ["test-support"] }
 fs = { path = "../../vendor/zed/crates/fs", features = ["test-support"] }
-gpui = { path = "../../vendor/zed/crates/gpui", features = ["test-support"] }
-http_client = { path = "../../vendor/zed/crates/http_client", features = ["test-support"] }
+gpui = { workspace = true, features = ["test-support"] }
+http_client = { workspace = true, features = ["test-support"] }
 project = { path = "../../vendor/zed/crates/project", features = ["test-support"] }
 settings = { path = "../../vendor/zed/crates/settings", features = ["test-support"] }
 tempfile.workspace = true

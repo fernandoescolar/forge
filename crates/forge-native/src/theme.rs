@@ -459,7 +459,7 @@ mod tests {
         let languages = Arc::new(language::LanguageRegistry::test(cx.executor()));
         let fs = fs::FakeFs::new(cx.executor());
         cx.update(|cx| {
-            languages::init(languages.clone(), fs, node_runtime::NodeRuntime::unavailable(), cx);
+            languages::init(languages.clone(), fs, gpui::AppContext::new(cx, |_| managed_resources::ManagedResourceStore::default()), cx);
             connect_syntax_highlighting(languages.clone(), cx);
         });
         let rust = languages.language_for_name("Rust").await.unwrap();

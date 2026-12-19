@@ -49,7 +49,6 @@ use gpui::TaskExt as _;
 use gpui::{App, AppContext as _, Application, QuitMode, UpdateGlobal as _, actions};
 use gpui_tokio::Tokio;
 use language::LanguageRegistry;
-use node_runtime::{NodeBinaryOptions, NodeRuntime};
 use project_panel::ProjectPanel;
 use reqwest_client::ReqwestClient;
 use session::{AppSession, Session};
@@ -142,16 +141,16 @@ fn main() {
         .spawn(Session::new(uuid::Uuid::new_v4().to_string(), KeyValueStore::from_app_db(&app_db)));
     // Opened from Finder or the Dock, Forge gets launchd's minimal PATH, without `dotnet`,
     // `node` and the rest; take the login shell's environment like Zed does.
-    if !std::io::IsTerminal::is_terminal(&std::io::stdout()) {
-        app.background_executor()
-            .spawn(async {
-                #[cfg(unix)]
-                util::load_login_shell_environment().await.log_err();
-                // The login shell may have put its own PATH in place: add them again.
-                adopt_usual_places();
-            })
-            .detach();
-    }
+    let shell_env_loaded = if !std::io::IsTerminal::is_terminal(&std::io::stdout()) {
+        app.background_executor().spawn(async {
+            #[cfg(unix)]
+            util::load_login_shell_environment().await.log_err();
+            // The login shell may have put its own PATH in place: add them again.
+            adopt_usual_places();
+        })
+    } else {
+        gpui::Task::ready(())
+    };
     let fs: Arc<dyn Fs> = RealFs::new(None, app.background_executor());
     // Files/folders dropped on the Dock icon or opened with "Open With → Forge".
     app.on_open_urls(move |urls| {
@@ -166,6 +165,8 @@ fn main() {
         menu::init();
         zed_actions::init();
         release_channel::init(semver(env!("CARGO_PKG_VERSION")), cx);
+        // Who system notifications come from.
+        cx.set_app_identity("dev.forge.ide", "Forge");
         gpui_tokio::init(cx);
         // Zed's bundled Lilex and IBM Plex: where text falls back to when the configured
         // font (Hack Nerd Font Mono) isn't installed, instead of a proportional system font.
@@ -187,10 +188,10 @@ fn main() {
         let mut languages = LanguageRegistry::new(cx.background_executor().clone());
         languages.set_language_server_download_dir(paths::languages_dir().clone());
         let languages = Arc::new(languages);
-        let (mut node_tx, node_rx) = watch::channel(None);
-        node_tx.send(Some(NodeBinaryOptions { allow_path_lookup: true, allow_binary_download: true, use_paths: None })).log_err();
-        let node_runtime = NodeRuntime::new(client.http_client(), None, node_rx);
-        languages::init(languages.clone(), fs.clone(), node_runtime.clone(), cx);
+        // Node and npm wait for the login shell's environment.
+        cx.set_global(managed_resources::ShellEnvironmentLoaded(futures::FutureExt::shared(shell_env_loaded)));
+        let managed_resources = AppState::create_managed_resources(fs.clone(), cx);
+        languages::init(languages.clone(), fs.clone(), managed_resources.clone(), cx);
         forge_languages::init(languages.clone(), cx);
         let user_store = cx.new(|cx| UserStore::new(client.clone(), cx));
         let workspace_store = cx.new(|cx| WorkspaceStore::new(client.clone(), cx));
@@ -206,7 +207,7 @@ fn main() {
             workspace_store,
             fs: fs.clone(),
             build_window_options,
-            node_runtime,
+            managed_resources,
             session: cx.new(|cx| AppSession::new(session, cx)),
         });
         AppState::set_global(app_state.clone(), cx);
