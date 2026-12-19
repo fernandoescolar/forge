@@ -1,11 +1,11 @@
 diff --git a/crates/workspace/src/workspace.rs b/crates/workspace/src/workspace.rs
-index d9f3f6c..c8c2c37 100644
+index d9f3f6c..27e31f4 100644
 --- a/crates/workspace/src/workspace.rs
 +++ b/crates/workspace/src/workspace.rs
-@@ -1650,6 +1650,16 @@ struct DispatchingKeystrokes {
- /// A `Workspace` usually consists of 1 or more projects, a central pane group, 3 docks and a status bar.
- /// The `Workspace` owns everybody's state and serves as a default, "global context",
- /// that can be used to register a global action to be triggered from any place in the window.
+@@ -1644,6 +1644,16 @@ struct DispatchingKeystrokes {
+     task: Option<Shared<Task<()>>>,
+ }
+ 
 +/// Told the error of a failed save of the active item (the Save actions) before
 +/// it is shown. Returning `true` takes the error over: Zed shows nothing.
 +pub struct SaveErrorHandler(
@@ -16,9 +16,9 @@ index d9f3f6c..c8c2c37 100644
 +
 +impl Global for SaveErrorHandler {}
 +
- pub struct Workspace {
-     weak_self: WeakEntity<Self>,
-     workspace_actions: Vec<Box<dyn Fn(Div, &Workspace, &mut Window, &mut Context<Self>) -> Div>>,
+ /// Collects everything project-related for a certain window opened.
+ /// In some way, is a counterpart of a window, as the [`WindowHandle`] could be downcast into `Workspace`.
+ ///
 @@ -4564,6 +4574,45 @@ impl Workspace {
              .next()
      }
