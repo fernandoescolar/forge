@@ -3863,6 +3863,7 @@ name = "forge-native"
 version = "0.0.1-beta"
 dependencies = [
  "anyhow",
+ "askpass",
  "assets",
  "call_hierarchy",
  "chrono",
@@ -3876,6 +3877,7 @@ dependencies = [
  "editor",
  "embed-resource",
  "env_logger 0.11.8",
+ "file_content",
  "file_finder",
  "file_icons",
  "forge-agents",
@@ -3899,6 +3901,7 @@ dependencies = [
  "fuzzy",
  "git",
  "git_ui",
+ "git_ui_core",
  "go_to_line",
  "gpui",
  "gpui_platform",

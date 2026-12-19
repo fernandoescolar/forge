@@ -1,0 +1,95 @@
+diff --git a/crates/workspace/src/workspace.rs b/crates/workspace/src/workspace.rs
+index d9f3f6c..c8c2c37 100644
+--- a/crates/workspace/src/workspace.rs
++++ b/crates/workspace/src/workspace.rs
+@@ -1650,6 +1650,16 @@ struct DispatchingKeystrokes {
+ /// A `Workspace` usually consists of 1 or more projects, a central pane group, 3 docks and a status bar.
+ /// The `Workspace` owns everybody's state and serves as a default, "global context",
+ /// that can be used to register a global action to be triggered from any place in the window.
++/// Told the error of a failed save of the active item (the Save actions) before
++/// it is shown. Returning `true` takes the error over: Zed shows nothing.
++pub struct SaveErrorHandler(
++    pub Arc<
++        dyn Fn(&anyhow::Error, Box<dyn ItemHandle>, WeakEntity<Workspace>, &mut Window, &mut App) -> bool,
++    >,
++);
++
++impl Global for SaveErrorHandler {}
++
+ pub struct Workspace {
+     weak_self: WeakEntity<Self>,
+     workspace_actions: Vec<Box<dyn Fn(Div, &Workspace, &mut Window, &mut Context<Self>) -> Div>>,
+@@ -4564,6 +4574,45 @@ impl Workspace {
+             .next()
+     }
+ 
++    /// Saves the active item, and shows the error if that fails, unless the
++    /// application's [`SaveErrorHandler`] takes it over.
++    pub fn save_active_item_reporting_errors(
++        &mut self,
++        save_intent: SaveIntent,
++        window: &mut Window,
++        cx: &mut Context<Self>,
++    ) {
++        let item = self.active_item(cx);
++        let workspace = cx.weak_entity();
++        let save = self.save_active_item(save_intent, window, cx);
++        window
++            .spawn(cx, async move |cx| {
++                let Err(err) = save.await else {
++                    return;
++                };
++                let Ok(prompt) = cx.update(|window, cx| {
++                    let handler = cx.try_global::<SaveErrorHandler>().map(|h| h.0.clone());
++                    if let (Some(handler), Some(item)) = (handler, item) {
++                        if handler(&err, item, workspace, window, cx) {
++                            return None;
++                        }
++                    }
++                    Some(Task::ready(Err::<(), _>(err)).prompt_err(
++                        "Failed to save",
++                        window,
++                        cx,
++                        |_, _, _| None,
++                    ))
++                }) else {
++                    return;
++                };
++                if let Some(prompt) = prompt {
++                    prompt.await;
++                }
++            })
++            .detach();
++    }
++
+     pub fn save_active_item(
+         &mut self,
+         save_intent: SaveIntent,
+@@ -8506,24 +8555,14 @@ impl Workspace {
+             }))
+             .when(!active_item_is_read_only, |this| {
+                 this.on_action(cx.listener(|workspace, action: &Save, window, cx| {
+-                    workspace
+-                        .save_active_item(
+-                            action.save_intent.unwrap_or(SaveIntent::Save),
+-                            window,
+-                            cx,
+-                        )
+-                        .detach_and_prompt_err("Failed to save", window, cx, |_, _, _| None);
++                    workspace.save_active_item_reporting_errors(action.save_intent.unwrap_or(SaveIntent::Save), window, cx);
+                 }))
+                 .on_action(cx.listener(|workspace, _: &FormatAndSave, window, cx| {
+-                    workspace
+-                        .save_active_item(SaveIntent::FormatAndSave, window, cx)
+-                        .detach_and_prompt_err("Failed to save", window, cx, |_, _, _| None);
++                    workspace.save_active_item_reporting_errors(SaveIntent::FormatAndSave, window, cx);
+                 }))
+                 .on_action(cx.listener(
+                     |workspace, _: &SaveWithoutFormat, window, cx| {
+-                        workspace
+-                            .save_active_item(SaveIntent::SaveWithoutFormat, window, cx)
+-                            .detach_and_prompt_err("Failed to save", window, cx, |_, _, _| None);
++                        workspace.save_active_item_reporting_errors(SaveIntent::SaveWithoutFormat, window, cx);
+                     },
+                 ))
+             })

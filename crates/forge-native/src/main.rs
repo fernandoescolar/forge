@@ -12,6 +12,7 @@ mod app_menu_bar;
 mod branding;
 mod config_files;
 mod docks;
+mod elevated_save;
 mod external_changes;
 mod local_history;
 mod menus;
@@ -83,6 +84,12 @@ fn main() {
     }
     // Claude Code's hook for the commands its agents run (see `forge_agents::shell_guard`),
     // and the commands it rewrites them into (see `forge_agents::shell_translate`).
+    // The password helper that `git` and `sudo` run (Zed's askpass): it hands the prompt to
+    // the running Forge, which asks in a dialog, and prints the answer.
+    if let Some(socket) = std::env::args().nth(1).as_deref().and_then(|arg| arg.strip_prefix("--askpass=")) {
+        askpass::main(socket);
+        return;
+    }
     if std::env::args().nth(1).as_deref() == Some(forge_agents::shell_guard::HOOK_ARG) {
         forge_agents::shell_guard::run_hook(std::env::args().nth(2).as_deref());
         return;
@@ -260,6 +267,7 @@ fn main() {
         local_history::init(cx);
         settings_view::init(cx);
         external_changes::init(cx);
+        elevated_save::init(cx);
         diagnostics::init(cx);
         titlebar::init(cx);
         // Extension panels and commands appear in the menus: set them again when they change.

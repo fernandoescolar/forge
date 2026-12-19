@@ -47,6 +47,7 @@ Keep each patch small and generic (a hook, not Forge logic), one concern per fil
 | `0021-editor-block-height-fractional-scale.patch` | Rounding a block's height to whole lines ignores up to one device pixel of excess, so with a fractional scale factor (1.25 on Linux) a one-line block such as the "N references" lens doesn't grow to two lines. |
 | `0022-workspace-status-bar-remove-items.patch` | `StatusBar::remove_items_of_type`: Forge takes Zed's `PanelButtons` out of the status bar and draws its own panel button strips (`forge-native/src/docks/registry.rs`). |
 | `0023-workspace-message-notification-observer.patch` | `MessageNotificationObserver`: a global hook told the text of every message notification as it is created; Forge logs them for View › Notifications (`forge-native/src/notification_center.rs`). |
+| `0024-workspace-save-error-handler.patch` | `SaveErrorHandler`: a global hook given the error of a failed Save (with the item and the workspace) before Zed shows it, which can take it over; Forge offers to save a file it may not write as an administrator (`forge-native/src/elevated_save.rs`). |
 
 Things Forge does without patches, so they don't come back as patches:
 

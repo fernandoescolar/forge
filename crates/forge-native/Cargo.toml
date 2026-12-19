@@ -34,6 +34,9 @@ recent_projects = { path = "../../vendor/zed/crates/recent_projects", default-fe
 remote_connection = { path = "../../vendor/zed/crates/remote_connection" }
 git = { path = "../../vendor/zed/crates/git" }
 git_ui = { path = "../../vendor/zed/crates/git_ui" }
+git_ui_core = { path = "../../vendor/zed/crates/git_ui_core" }
+askpass = { path = "../../vendor/zed/crates/askpass" }
+file_content = { path = "../../vendor/zed/crates/file_content" }
 platform_title_bar = { path = "../../vendor/zed/crates/platform_title_bar" }
 chrono = "0.4"
 command_palette_hooks = { path = "../../vendor/zed/crates/command_palette_hooks" }
